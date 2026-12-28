@@ -2,13 +2,11 @@ use super::*;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::fs;
-use winreg::{RegKey, enums::HKEY_LOCAL_MACHINE};
 
 #[derive(Default)]
 pub(super) struct Tools {
     pub open: bool,
     message: String,
-    report: Option<String>,
 }
 #[derive(Serialize, Deserialize)]
 struct Saved {
@@ -203,80 +201,6 @@ impl Studio {
         }
         Ok(String::new())
     }
-    pub(super) fn show_diagnostics(&mut self) {
-        use std::fmt::Write;
-        let h = RegKey::predef(HKEY_LOCAL_MACHINE);
-        let mut out = format!(
-            "TraceDesk {}    管理员权限 {}\n",
-            env!("CARGO_PKG_VERSION"),
-            if elevated() { "有" } else { "无" }
-        );
-        let thumb = "E4CC0E01EE7C60C74B8712D3E8F23C1252998534";
-        let _ = writeln!(out, "默认测试证书 {thumb}");
-        for store in ["ROOT", "TrustedPublisher"] {
-            let key =
-                format!(r"SOFTWARE\Microsoft\SystemCertificates\{store}\Certificates\{thumb}");
-            let _ = writeln!(
-                out,
-                "{store}    {}",
-                if h.open_subkey(key).is_ok() {
-                    "检测到证书条目"
-                } else {
-                    "未检测到默认条目"
-                }
-            );
-        }
-        for svc in ["TraceSerial", "TraceUSB", "TracePair"] {
-            let path = format!(r"SYSTEM\CurrentControlSet\Services\{svc}");
-            let result = match h.open_subkey(path) {
-                Ok(k) => format!(
-                    "已注册    启动类型 {}",
-                    match k.get_value::<u32, _>("Start") {
-                        Ok(2) => "自动",
-                        Ok(3) => "按需",
-                        Ok(4) => "禁用",
-                        _ => "其他",
-                    }
-                ),
-                Err(e) => format!("无法读取服务  {e}"),
-            };
-            let _ = writeln!(out, "{svc}    {result}");
-        }
-        let pairs = crate::pairs::status();
-        let _ = writeln!(
-            out,
-            "虚拟串口管理通道 {}    在线 {}/{} 对\n",
-            if pairs.ready { "就绪" } else { "未就绪" },
-            pairs.list.iter().filter(|p| p.online).count(),
-            pairs.list.len()
-        );
-        for n in self.tree.rows.iter().filter(|n| {
-            !self.tree.removed(&n.id)
-                && (!n.port.is_empty()
-                    || n.id.to_ascii_uppercase().starts_with("USB\\")
-                    || n.tap() != 0)
-        }) {
-            let mode = if n.port.is_empty() { 2 } else { 1 };
-            let hint = if n.tap() == 0 && n.coverage(mode).is_none() {
-                "未匹配内置规则"
-            } else if n.tap() == 0 {
-                "检查驱动绑定，重新连接后刷新"
-            } else {
-                &n.diagnostic
-            };
-            let _ = writeln!(
-                out,
-                "{}   {}    {}\n{}    {}\n{}\n",
-                n.title(),
-                n.status(),
-                n.channel,
-                n.id,
-                n.stack,
-                hint
-            );
-        }
-        self.workspace.report = Some(out);
-    }
     pub(super) fn workspace_dialog(&mut self, ctx: &Context) {
         if self.workspace.open {
             let mut close = false;
@@ -300,35 +224,8 @@ impl Studio {
                 self.workspace.message.clear();
             }
         }
-        if let Some(report) = &self.workspace.report {
-            let mut close = false;
-            let mut refresh = false;
-            let pop = dialog("diagnostic").show(ctx, |ui| {
-                ui.set_width(675.);
-                ui.horizontal(|ui| {
-                    ui.heading("驱动诊断");
-                    refresh = ui.button("重新检查").clicked();
-                    if ui.button("复制报告").clicked() {
-                        ctx.copy_text(report.clone())
-                    }
-                    close = ui.button("关闭").clicked();
-                });
-                ui.label("服务注册与通道状态分别列出。报告包含设备实例 ID，分享前请核对。");
-                ScrollArea::vertical()
-                    .max_height(ctx.screen_rect().height() * 0.63)
-                    .show(ui, |ui| {
-                        ui.add(Label::new(RichText::new(report).monospace()).wrap());
-                    });
-            });
-            if close || pop.should_close() {
-                self.workspace.report = None;
-            } else if refresh {
-                self.show_diagnostics()
-            }
-        }
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

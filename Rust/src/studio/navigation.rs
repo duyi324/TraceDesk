@@ -2,9 +2,10 @@ use super::*;
 fn menu(ui: &mut Ui, label: &str, symbol: usize, add: impl FnOnce(&mut Ui)) {
     let response = ui
         .menu_button(
-            RichText::new(format!("      {label}     ")).color(WHITE),
+            RichText::new(format!("       {label}       ")).color(WHITE),
             |ui| {
                 ui.set_min_width(160.);
+                ui.spacing_mut().interact_size.y = 26.;
                 ui.spacing_mut().button_padding = vec2(10., 6.);
                 ui.visuals_mut().widgets.inactive.weak_bg_fill = BG;
                 ui.visuals_mut().widgets.hovered.weak_bg_fill = ICE;
@@ -19,7 +20,7 @@ fn menu(ui: &mut Ui, label: &str, symbol: usize, add: impl FnOnce(&mut Ui)) {
     ));
     icon(
         ui,
-        response.rect.left() + 15.,
+        response.rect.left() + 16.,
         response.rect.center().y,
         symbol,
         c(0xabc4ef),
@@ -45,15 +46,18 @@ impl Studio {
             Ok(data) => {
                 self.next += 1;
                 let mut pane = Pane::new(self.next, Draft::new(demo_source()));
-                pane.record = Some(
+                if data.is_empty() {
+                    self.notice = "没有可回放的报文".into();
+                    return;
+                }
+                pane.d.modules = (0..12).collect();
+                pane.load_record(
                     file.file_name()
                         .unwrap_or_default()
                         .to_string_lossy()
                         .into_owned(),
+                    data,
                 );
-                for p in data {
-                    pane.push(p, "")
-                }
                 self.panes.push(pane);
                 self.layout.zoom = None;
             }
@@ -68,10 +72,11 @@ impl Studio {
                     .inner_margin(Margin::symmetric(12, 8)),
             )
             .show(ctx, |ui| {
+                ui.spacing_mut().interact_size.y = 29.;
                 ui.horizontal(|ui| {
                     ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::NONE;
                     ui.spacing_mut().item_spacing.x = 6.;
-                    ui.spacing_mut().button_padding = vec2(8., 5.);
+                    ui.spacing_mut().button_padding = vec2(8., 3.);
                     let (a, _) = ui.allocate_exact_size(vec2(29., 29.), Sense::hover());
                     ui.painter()
                         .image(self.logo.id(), a, r(0., 0., 1., 1.), WHITE);
@@ -115,7 +120,7 @@ impl Studio {
                                 if item(ui, "保存或打开工作区…") {
                                     self.workspace.open = true
                                 }
-                                if item(ui, "打开记录…") {
+                                if item(ui, "打开记录 / 离线回放…") {
                                     self.open_record()
                                 }
                                 ui.separator();
@@ -180,6 +185,12 @@ impl Studio {
                             });
                         });
                     });
+                    if ui
+                        .add(Button::new(RichText::new("统一时间轴").color(WHITE)).fill(PANEL))
+                        .clicked()
+                    {
+                        self.timeline.open = !self.timeline.open;
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui
                             .add(

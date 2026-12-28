@@ -293,7 +293,7 @@ impl Frames {
         raw: &VecDeque<Packet>,
         d: &Draft,
         parsed: &Parsed,
-        running: bool,
+        clock: Option<DateTime<Local>>,
         ctx: &Context,
     ) {
         let q = d.q.trim().to_ascii_uppercase();
@@ -315,9 +315,10 @@ impl Frames {
                 if self.partial[i].is_empty() {
                     continue;
                 }
-                let delay = d.rule.size as i64
-                    - (Local::now() - self.last_time[i].unwrap()).num_milliseconds();
-                if !running || delay <= 0 {
+                let delay = clock.map_or(0, |now| {
+                    d.rule.size as i64 - (now - self.last_time[i].unwrap()).num_milliseconds()
+                });
+                if delay <= 0 {
                     self.emit(i, d, parsed, &q)
                 } else {
                     ctx.request_repaint_after(Duration::from_millis(delay as u64));
@@ -593,7 +594,7 @@ mod tests {
         p.parsed = p.d.rule.parse().unwrap();
         p.push(Packet::new("test", true, b"ABCDAE".to_vec()), "");
         p.frames
-            .update(&p.rows, &p.d, &p.parsed, false, &Context::default());
+            .update(&p.rows, &p.d, &p.parsed, None, &Context::default());
         let file =
             std::env::temp_dir().join(format!("TraceDesk-analysis-{}.bin", std::process::id()));
         save(

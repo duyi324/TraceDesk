@@ -1,3 +1,4 @@
+mod scope;
 use super::*;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::Ordering;
@@ -366,6 +367,7 @@ pub(super) fn settings(ui: &mut Ui, c: &mut Config) {
 }
 #[derive(Clone)]
 struct Sample {
+    us: i64,
     at: String,
     seq: u64,
     values: Vec<Option<f64>>,
@@ -399,6 +401,7 @@ impl Parser {
         }
         self.seq += 1;
         self.rows.push_back(Sample {
+            us: at.time.timestamp_micros(),
             at: at.time.format("%H:%M:%S%.3f").to_string(),
             seq: self.seq,
             values,
@@ -576,6 +579,7 @@ impl Command {
     }
 }
 pub(super) struct Assistant {
+    scope: scope::Scope,
     parser: Parser,
     page: usize,
     format: usize,
@@ -597,6 +601,7 @@ pub(super) struct Assistant {
 impl Default for Assistant {
     fn default() -> Self {
         Self {
+            scope: Default::default(),
             parser: Default::default(),
             page: 0,
             format: 0,
@@ -625,145 +630,6 @@ impl Assistant {
     }
     pub fn parse(&mut self, p: &Protocol, at: &Packet) {
         self.parser.push(p, at)
-    }
-    fn graph(&mut self, ui: &mut Ui, p: &Protocol) {
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .button(if self.paused.is_some() {
-                    "继续"
-                } else {
-                    "冻结"
-                })
-                .clicked()
-            {
-                self.paused = if self.paused.is_some() {
-                    None
-                } else {
-                    Some(self.parser.rows.clone())
-                }
-            }
-            let rows = self.paused.as_ref().unwrap_or(&self.parser.rows);
-            for (i, f) in p.fields.iter().enumerate() {
-                let v = rows
-                    .back()
-                    .and_then(|s| s.values[i])
-                    .map_or("—".into(), |x| format!("{x:.3}"));
-                ui.checkbox(
-                    &mut self.enabled[i],
-                    RichText::new(format!("{}  {} {}", f.name, v, f.unit))
-                        .color(COLORS[i])
-                        .strong(),
-                );
-            }
-            ui.label("点数");
-            ui.add(DragValue::new(&mut self.window).range(20..=4096).speed(5.));
-        });
-        let (rect, response) =
-            ui.allocate_exact_size(ui.available_size().max(vec2(135., 86.)), Sense::hover());
-        fill(ui, rect, 6, c(0xf6f9fe));
-        let plot = Rect::from_min_max(rect.min + vec2(74., 14.), rect.max - vec2(14., 24.));
-        let rows = self.paused.as_ref().unwrap_or(&self.parser.rows);
-        let start = rows.len().saturating_sub(self.window);
-        let mut lo = f64::INFINITY;
-        let mut hi = f64::NEG_INFINITY;
-        for s in rows.range(start..) {
-            for (i, x) in s.values.iter().enumerate() {
-                if let Some(v) = x.filter(|_| self.enabled[i]) {
-                    lo = lo.min(v);
-                    hi = hi.max(v);
-                }
-            }
-        }
-        if !lo.is_finite() {
-            center(ui, rect, "等待数值数据 · 请检查协议设置", 14., DIM);
-            return;
-        }
-        let pad = ((hi - lo) * 0.09).max(hi.abs() * 1e-7).max(0.001);
-        lo -= pad;
-        hi += pad;
-        let painter = ui.painter_at(rect);
-        let hgrid = (plot.height() / 44.).clamp(2., 6.) as usize;
-        for i in 0..=hgrid {
-            let t = i as f32 / hgrid as f32;
-            let y = plot.bottom() - t * plot.height();
-            painter.hline(plot.x_range(), y, Stroke::new(1., LINE));
-            let v = lo + (hi - lo) * t as f64;
-            painter.text(
-                pos2(plot.left() - 7., y),
-                Align2::RIGHT_CENTER,
-                if v.abs() > 99999. {
-                    format!("{v:.1e}")
-                } else {
-                    format!("{v:.2}")
-                },
-                FontId::monospace(11.5),
-                DIM,
-            );
-        }
-        let n = (rows.len() - start).saturating_sub(1).max(1);
-        let step = plot.width() / n as f32;
-        let ticks = (plot.width() / 96.).clamp(2., 10.) as usize;
-        for i in 0..=ticks {
-            let k = i * n / ticks;
-            let x = plot.left() + step * k as f32;
-            painter.vline(x, plot.y_range(), Stroke::new(1., LINE));
-            if let Some(s) = rows.get(start + k) {
-                painter.text(
-                    pos2(x, plot.bottom() + 5.),
-                    if i == ticks {
-                        Align2::RIGHT_TOP
-                    } else {
-                        Align2::LEFT_TOP
-                    },
-                    format!("#{}", s.seq),
-                    FontId::monospace(11.),
-                    DIM,
-                );
-            }
-        }
-        let y = |v: f64| plot.bottom() - ((v - lo) / (hi - lo)) as f32 * plot.height();
-        for i in 0..p.fields.len() {
-            if !self.enabled[i] {
-                continue;
-            }
-            let mut points = vec![];
-            let flush = |pts: &mut Vec<Pos2>| {
-                if pts.len() == 1 {
-                    painter.circle_filled(pts[0], 2.5, COLORS[i]);
-                } else if pts.len() > 1 {
-                    painter.add(Shape::line(
-                        std::mem::take(pts),
-                        Stroke::new(1.8, COLORS[i]),
-                    ));
-                }
-                pts.clear();
-            };
-            for (k, s) in rows.range(start..).enumerate() {
-                if let Some(v) = s.values[i] {
-                    points.push(pos2(plot.left() + step * k as f32, y(v)))
-                } else {
-                    flush(&mut points)
-                }
-            }
-            flush(&mut points);
-        }
-        if let Some(pos) = response.hover_pos().filter(|pt| plot.contains(*pt)) {
-            let k = (((pos.x - plot.left()) / step).round() as usize).min(rows.len() - start - 1);
-            let s = &rows[start + k];
-            let x = plot.left() + step * k as f32;
-            painter.vline(x, plot.y_range(), Stroke::new(1., DIM));
-            let mut tip = format!("#{}   {}", s.seq, s.at);
-            for (i, v) in s.values.iter().enumerate() {
-                if let Some(v) = v.filter(|_| self.enabled[i]) {
-                    painter.circle_filled(pos2(x, y(v)), 3.5, COLORS[i]);
-                    tip.push_str(&format!(
-                        "\n{}   {v:.4} {}",
-                        p.fields[i].name, p.fields[i].unit
-                    ));
-                }
-            }
-            response.on_hover_text(tip);
-        }
     }
 }
 fn sample_row(p: &Protocol, s: &Sample) -> String {
@@ -980,6 +846,7 @@ impl Pane {
         self.d.protocol = protocol;
         self.assistant.parser = Parser::default();
         self.assistant.paused = None;
+        self.assistant.scope = Default::default();
     }
     pub(super) fn serial_dialog(&mut self, ctx: &Context) {
         if let Some(cfg) = self.assistant.connection.as_mut() {
@@ -1086,16 +953,12 @@ impl Pane {
             ui.separator();
             ui.colored_label(TEAL, format!("RX  {} B", self.counts[0]));
             ui.colored_label(BLUE, format!("TX  {} B", self.counts[1]));
+            self.trigger_button(ui);
             if ui.button("清空记录").clicked() {
-                self.inspect = None;
-                self.reference = None;
-                self.rows.clear();
-                self.shown.clear();
-                self.bytes = 0;
-                self.total = 0;
-                self.counts = [0; 2];
+                self.clear_data();
                 self.assistant.parser = Default::default();
                 self.assistant.paused = None;
+                self.assistant.scope = Default::default();
                 self.assistant.freeze = None;
             }
             ui.menu_button("导出", |ui| {
@@ -1327,6 +1190,10 @@ pub(super) fn preview(app: &mut Studio, options: bool) {
             ),
             "",
         )
+    }
+    if std::env::args_os().any(|x| x == "--fft") {
+        p.assistant.scope.fft = true;
+        p.assistant.scope.hz = 100.;
     }
     if options {
         p.begin_protocol();

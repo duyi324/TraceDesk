@@ -3,8 +3,11 @@ mod views;
 use views::{Recorder, StreamView, VIEWS};
 mod analysis;
 pub(crate) mod compare;
+mod diagnostics;
 mod layout;
 mod navigation;
+mod playback;
+mod timeline;
 mod workspace;
 use crate::{
     capture::*,
@@ -774,6 +777,9 @@ impl Draft {
     }
 }
 struct Pane {
+    trigger: playback::Trigger,
+    replay: playback::Replay,
+    generation: u64,
     frames: analysis::Frames,
     parsed: analysis::Parsed,
     edit_rule: Option<analysis::Rule>,
@@ -815,6 +821,9 @@ impl Pane {
             offset: 0,
             word: 4,
             d,
+            trigger: Default::default(),
+            replay: Default::default(),
+            generation: 0,
             assistant: Default::default(),
             stream: Default::default(),
             recorder: None,
@@ -867,6 +876,7 @@ impl Pane {
     }
     fn stop(&mut self) {
         self.waiting = false;
+        self.replay.playing = false;
         self.running = false;
         self.frames.break_stream();
         self.assistant.halt();
@@ -928,6 +938,7 @@ impl Pane {
         }
         self.bytes += p.data.len();
         self.rows.push_back(p);
+        self.check_trigger();
         while self.rows.len() > MAX || self.bytes > 32 * 1024 * 1024 {
             let old = self.rows.pop_front().unwrap();
             self.bytes -= old.data.len();
@@ -1059,21 +1070,14 @@ impl Pane {
             if self.recorder.is_some() {
                 ui.colored_label(RED, "● 录制");
             }
-            if ui.button("清空").clicked() {
-                self.reference = None;
-                self.inspect = None;
-                self.stream = Default::default();
-                self.frames = Default::default();
-                self.selected = None;
-                self.rows.clear();
-                self.shown.clear();
-                self.counts = [0; 2];
-                self.total = 0;
-                self.bytes = 0;
-                self.lost = 0;
-                self.rates.clear();
+            self.trigger_button(ui);
+            if self.record.is_none() && ui.button("清空").clicked() {
+                self.clear_data();
             }
         });
+        if self.record.is_some() {
+            self.replay_bar(ui);
+        }
         if !self.error.is_empty() {
             ui.colored_label(RED, &self.error);
         }
@@ -1088,8 +1092,17 @@ impl Pane {
         let framed = self.d.rule.mode != 0;
         let mut building = false;
         let (rows, shown) = if framed {
-            self.frames
-                .update(&self.rows, &self.d, &self.parsed, self.running, ui.ctx());
+            self.frames.update(
+                &self.rows,
+                &self.d,
+                &self.parsed,
+                if self.record.is_some() {
+                    self.replay.capture_clock()
+                } else {
+                    self.running.then(chrono::Local::now)
+                },
+                ui.ctx(),
+            );
             building = self.frames.pending(&self.rows);
             (&self.frames.rows, &mut self.frames.shown)
         } else {
@@ -1343,6 +1356,8 @@ fn demo_source() -> Node {
     }
 }
 pub struct Studio {
+    diagnostics: Option<diagnostics::Diagnostics>,
+    timeline: timeline::Timeline,
     logo: TextureHandle,
     desk: Dialogs,
     tree: Tree,
@@ -1405,6 +1420,8 @@ impl Studio {
             refresh,
             notice: String::new(),
             details: true,
+            diagnostics: None,
+            timeline: Default::default(),
             workspace: Default::default(),
             side: true,
         };
@@ -1495,6 +1512,16 @@ impl Studio {
             if args("--workspace") {
                 app.workspace.open = true;
             }
+            if args("--timeline") {
+                app.timeline.open = true;
+            }
+            if args("--trigger") && !app.panes.is_empty() {
+                app.panes[0].trigger.open = true;
+            }
+            if args("--replay") && !app.panes.is_empty() {
+                let data = app.panes[0].rows.iter().cloned().collect();
+                app.panes[0].load_record("演示记录.jsonl".into(), data);
+            }
             if args("--rules") && !app.panes.is_empty() {
                 app.panes[0].edit_rule = Some(Default::default());
             }
@@ -1524,6 +1551,9 @@ impl Studio {
                         self.notice.clear();
                     }
                     self.tree.update(rows, now);
+                    if self.diagnostics.as_ref().is_some_and(|d| d.refreshing) {
+                        self.show_diagnostics();
+                    }
                     for pane in &mut self.panes {
                         pane.sample(&self.tree)
                     }
@@ -1532,6 +1562,10 @@ impl Studio {
             }
         }
         for pane in &mut self.panes {
+            if pane.replay.playing {
+                pane.tick(now);
+                ctx.request_repaint_after(Duration::from_millis(16));
+            }
             if pane.worker.is_some() {
                 pane.poll();
                 ctx.request_repaint_after(Duration::from_millis(36))
@@ -1739,10 +1773,13 @@ impl Studio {
             if p.d.cfg.mode == 0 {
                 p.serial_dialog(ctx)
             }
+            p.trigger_dialog(ctx);
             p.analysis_dialog(ctx);
             p.compare_dialog(ctx);
             visible
         });
+        self.timeline_window(ctx);
+        self.diagnostic_dialog(ctx);
         self.workspace_dialog(ctx);
         if self.desk.pair_dialog(ctx) {
             let _ = self.refresh.send(());
