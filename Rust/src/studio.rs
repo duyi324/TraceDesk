@@ -456,6 +456,7 @@ impl Tree {
         ui.separator();
         ScrollArea::vertical()
             .id_salt(("details", self.tab, self.selected.as_ref().map(|n| &n.id)))
+            .auto_shrink([false, false])
             .show(ui, |ui| {
                 if self.tab == 2 {
                     if self.events.is_empty() {
@@ -1078,21 +1079,55 @@ impl Pane {
             ui.add(TextEdit::singleline(&mut self.d.template).desired_width(f32::INFINITY));
         }
         if self.d.view == 3 {
-            ui.label(format!(
-                "累计 {} 条    保留 {} 条    筛选后 {} 条",
-                self.total,
-                self.rows.len(),
-                self.shown.len()
-            ));
-            let sum = self.counts.iter().sum::<u64>().max(1);
-            for (i, v) in self.counts.iter().enumerate() {
-                ui.add(
-                    ProgressBar::new(*v as f32 / sum as f32)
-                        .fill([TEAL, BLUE][i])
-                        .text(format!("{}   {v} B", ["RX", "TX"][i])),
-                );
-            }
-            ui.allocate_space(ui.available_size().max(Vec2::ZERO));
+            ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.colored_label(
+                        TEXT,
+                        format!(
+                            "累计 {} 条    保留 {} 条    筛选后 {} 条",
+                            self.total,
+                            self.rows.len(),
+                            self.shown.len()
+                        ),
+                    );
+                    let sum = (self.counts[0] as f64 + self.counts[1] as f64).max(1.);
+                    for (i, v) in self.counts.iter().enumerate() {
+                        let share = *v as f64 / sum;
+                        let color = [TEAL, BLUE][i];
+                        ui.add_space(5.);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new(["接收 RX", "发送 TX"][i])
+                                    .size(14.)
+                                    .color(color)
+                                    .strong(),
+                            );
+                            ui.label(
+                                RichText::new(format!("{v} B"))
+                                    .monospace()
+                                    .size(15.)
+                                    .color(TEXT)
+                                    .strong(),
+                            );
+                            ui.label(
+                                RichText::new(format!("{:.1}%", share * 100.))
+                                    .size(14.)
+                                    .color(TEXT),
+                            );
+                        });
+                        let (track, _) =
+                            ui.allocate_exact_size(vec2(ui.available_width(), 8.), Sense::hover());
+                        fill(ui, track, 4, c(0xe6ecf4));
+                        if *v > 0 {
+                            let mut bar = track;
+                            bar.set_width(track.width() * share as f32);
+                            fill(ui, bar, 4, color);
+                        }
+                    }
+                    ui.add_space(5.);
+                    ui.colored_label(DIM, "占比按本次会话累计字节计算，不受筛选影响。");
+                });
             return;
         }
         ui.spacing_mut().item_spacing.y = 0.;
@@ -1253,7 +1288,11 @@ impl Studio {
                         packet.time -= chrono::Duration::milliseconds((29 - j) as i64 * 310);
                         p.push(packet, "")
                     }
-                    p.d.view = (i - 1) as usize;
+                    p.d.view = if args("--stats") && i == 1 {
+                        3
+                    } else {
+                        (i - 1) as usize
+                    };
                     app.panes.push(p)
                 }
                 app.next = 2;
@@ -1430,7 +1469,18 @@ impl Studio {
                         .fill(WHITE)
                         .inner_margin(Margin::symmetric(15, 7)),
                 )
-                .show(ctx, |ui| open = self.tree.details(ui));
+                .show(ctx, |ui| {
+                    // Keep the bottom edge anchored even when a tab has little content.
+                    ui.set_min_height(ui.available_height());
+                    let grip = ui.max_rect().center_top() - vec2(0., 5.);
+                    fill(
+                        ui,
+                        Rect::from_center_size(grip, vec2(44., 3.)),
+                        2,
+                        c(0xa7b9d2),
+                    );
+                    open = self.tree.details(ui);
+                });
         }
         if self.side {
             SidePanel::left("tree")

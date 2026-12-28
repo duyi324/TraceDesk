@@ -51,7 +51,7 @@ try{
  if(!$Package){return}
  $cs=Get-Content Installer\Setup.cs -Raw -Encoding utf8
  $cs.Replace('E4CC0E01EE7C60C74B8712D3E8F23C1252998534',$cert.Thumbprint)|Set-Content "$out\Setup.cs" -Encoding utf8BOM
- $resources=foreach($f in @('Guide.txt','TraceDesk-Rust.exe','TraceDesk-Lab.cer')+@($drivers|ForEach-Object{"$_.inf";"$_.sys";"$_.cat"})){"/resource:$payload\$f,$f"}
+ $resources=foreach($f in @('Guide.txt','TraceDesk-Rust.exe','TraceDesk-Lab.cer')+@($drivers|ForEach-Object{"$_.inf";"$_.sys";"$_.cat"})){"/resource:$payload\$f,$($f.Replace('TraceDesk-Rust.exe','TraceDesk.exe'))"}
  $exe="$out\TraceDesk-Setup-0.7.0-Lab.exe"
  & "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /platform:x64 /target:winexe /win32icon:Rust\assets\TraceDesk.ico /win32manifest:Installer\admin.manifest "/out:$exe" @resources "$out\Setup.cs"
  if($LASTEXITCODE){throw 'Installer build failed'}

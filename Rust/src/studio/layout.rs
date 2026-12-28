@@ -317,6 +317,23 @@ mod tests {
             frame(s, vec![click(from + delta, false)]);
             frame(s, vec![]);
         };
+        let details = || panel::PanelState::load(&ctx, Id::new("info")).unwrap().rect;
+        let before = details();
+        drag(&mut studio, before.center_top(), vec2(0., -95.));
+        for _ in 0..3 {
+            frame(&mut studio, vec![]);
+        }
+        let taller = details();
+        assert!((taller.bottom() - 828.).abs() < 1., "{taller:?}");
+        assert!(
+            taller.height() > before.height() + 90.,
+            "{before:?} -> {taller:?}"
+        );
+        studio.tree.tab = 2;
+        frame(&mut studio, vec![]);
+        assert_eq!(details(), taller);
+        drag(&mut studio, taller.center_top(), vec2(0., 95.));
+        assert!((details().height() - before.height()).abs() < 1.);
         let a = studio.layout.frames[&1];
         let b = studio.layout.frames[&2];
         drag(&mut studio, a.right_center() + vec2(5., 0.), vec2(70., 0.));

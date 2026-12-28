@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Linq;
 using System.Drawing;
@@ -39,7 +39,7 @@ class Setup:Form{
  if(add)store.Add(Cert());return add;}
  }
  static bool Trusted(){return Trust(StoreName.Root,false)&&Trust(StoreName.TrustedPublisher,false);}
- static bool SameApp(){try{return File.ReadAllBytes(Path.Combine(path,"App","TraceDesk-Rust.exe")).SequenceEqual(Resource("TraceDesk-Rust.exe"));}catch{return false;}}
+ static bool SameApp(){try{return File.ReadAllBytes(Path.Combine(path,"App","TraceDesk.exe")).SequenceEqual(Resource("TraceDesk.exe"));}catch{return false;}}
  static bool Installed(string d){
  using(var k=Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\"+d))return k!=null;
  }
@@ -53,7 +53,7 @@ class Setup:Form{
  foreach(var d in drivers){
  foreach(var ext in new[]{".inf",".sys",".cat"})if(Resource(d+ext).Length<128)throw new Exception("组件不完整");
  }
- Resource("Guide.txt");Resource("TraceDesk-Rust.exe");
+ Resource("Guide.txt");Resource("TraceDesk.exe");
  }
  [STAThread]static int Main(string[] args){
  try{Check();if(args.Contains("--check"))return 0;
@@ -69,10 +69,11 @@ class Setup:Form{
  LabelAt("TraceDesk    /    选择安装组件",17,39,16,Color.MidnightBlue);
  LabelAt("仅供 Windows 10 / 11 x64 测试虚拟机。请先创建快照，关闭采集及串口工具。",62,47,10,Color.DarkSlateGray);
  bool trusted=Trusted();
- string[] titles={"Rust 上位机 0.7.0    "+path,"串口旁路    常见串口芯片及 MicroLink","USB 旁路    WinUSB 兼容 ID 及 MicroLink 调试接口","虚拟串口    TracePair · 多对、开机恢复、旁路","测试证书    本机受信任根和受信任发布者","创建或修复桌面快捷方式    TraceDesk（所有用户）"};
+ string[] titles={"TraceDesk 上位机 0.7.0    "+path,"串口旁路    常见串口芯片及 MicroLink","USB 旁路    WinUSB 兼容 ID 及 MicroLink 调试接口","虚拟串口    TracePair · 多对、开机恢复、旁路","测试证书    本机受信任根和受信任发布者","创建或修复桌面快捷方式    TraceDesk（所有用户）"};
  for(int i=0;i<6;i++){
  bool exists=i==0?SameApp():i==4?trusted:i==5?File.Exists(LinkPath()):Installed(drivers[i-1])&&SamePackage(drivers[i-1]);
- var cb=new CheckBox{Text=titles[i]+(exists?"   [已检测到]":""),Left=26,Top=105+i*35,Width=552,Height=32,Checked=i==5||((i==0||i==1)&&!exists)};
+ bool staged=(i==1||i==2)&&!exists&&SamePackage(drivers[i-1]);
+ var cb=new CheckBox{Text=titles[i]+(exists?"   [已检测到]":staged?"   [已预装]":""),Left=26,Top=105+i*35,Width=552,Height=32,Checked=i==5||(i==0&&!exists)||(i==1&&!staged&&!Installed("TraceSerial"))};
  choices[i]=cb;Controls.Add(cb);
  }
  choices[4].Enabled=!trusted;
@@ -121,12 +122,20 @@ class Setup:Form{
        if(DiInstallDriver(window,inf,0,out restart))return 0;
        return Marshal.GetLastWin32Error();
     }
-    var info=new ProcessStartInfo(Path.Combine(Environment.SystemDirectory,"pnputil.exe"),"/add-driver \""+inf+"\" /install"){UseShellExecute=false,CreateNoWindow=true};
+    return Pnp(inf,true,out restart);
+ }
+ static int Pnp(string inf,bool bind,out bool restart){
+    restart=false;
+    var info=new ProcessStartInfo(Path.Combine(Environment.SystemDirectory,"pnputil.exe"),"/add-driver \""+inf+"\""+(bind?" /install":"")){UseShellExecute=false,CreateNoWindow=true};
     using(var p=Process.Start(info)){
        p.WaitForExit();
        if(p.ExitCode==3010){restart=true;return 0;}
        return p.ExitCode;
     }
+ }
+ static bool NeedsBindingCheck(string driver,int code,bool stored,bool registered){
+    return (driver=="TraceSerial"||driver=="TraceUSB") &&
+           ((code==259&&stored)||(code==0&&!registered));
  }
  void Install(object o,EventArgs e){
  if(!choices.Any(c=>c.Checked)){Log("请先勾选组件。");return;}
@@ -134,12 +143,13 @@ class Setup:Form{
     Log("请以管理员身份运行本安装器。");return;}
  run.Enabled=false;
  try{
- bool reboot=false;int errors=0;
- string app=Path.Combine(path,"App","TraceDesk-Rust.exe");
+ bool reboot=false;int errors=0,pending=0;
+ string app=Path.Combine(path,"App","TraceDesk.exe");
  if(choices[0].Checked){
-    try{Put("TraceDesk-Rust.exe",Path.Combine(path,"App"),"TraceDesk-Rust.exe");Put("Guide.txt",path,"使用说明.txt");Log("上位机已安装至 "+app);}
+    try{Put("TraceDesk.exe",Path.Combine(path,"App"),"TraceDesk.exe");Put("Guide.txt",path,"使用说明.txt");Log("上位机已安装至 "+app);}
     catch(Exception ex){errors++;Log("上位机安装失败："+ex.Message);}
  }
+ if(!choices[0].Checked&&!File.Exists(app))app=Path.Combine(path,"App","TraceDesk-Rust.exe");
  if(choices[5].Checked){
     try{Shortcut(app,LinkPath());Log("已创建并核对桌面快捷方式："+LinkPath());}
     catch(Exception ex){errors++;Log("快捷方式创建失败："+ex.Message);}
@@ -168,12 +178,29 @@ class Setup:Form{
          }
          Log("TracePair 升级后请重启 Windows，以便启动多对管理服务。");
        }
-       if(err==259&&Installed(d)&&SamePackage(d)){Log(d+" 返回 259，已核对同一驱动包和服务，无需重复安装。");continue;}
+       bool stored=err==259&&SamePackage(d);
+       if(err==259&&d!="TracePair"&&!stored){
+         int stage=Pnp(Path.Combine(dir,d+".inf"),false,out req);
+         reboot|=req;
+         stored=stage==0||SamePackage(d);
+         if(!stored)throw new Exception("设备匹配返回 259，单独预装也未确认成功，返回码 "+stage+"。请检查 Windows\\INF\\setupapi.dev.log。");
+       }
+       bool registered=Installed(d);
+       if(NeedsBindingCheck(d,err,stored,registered)){
+         pending++;
+         Log(d+" 驱动包已入库，尚未确认挂载到目标设备。"+(registered?"服务已注册。":"服务尚未注册。"));
+         if(err==259)Log("Windows 返回 259，当前没有匹配设备，或系统已选用优先级更高或更新的驱动。");
+         Log(d=="TraceSerial"?"连接支持的实体串口后检查旁路通道。虚拟串口只需 TracePair。":"连接支持的 USB 接口后检查旁路通道。");
+         continue;
+       }
+       if(err==259&&registered&&stored){Log(d+" 返回 259，已核对同一驱动包和服务，无需重复安装。");continue;}
        if(err!=0)throw new Exception("错误 "+err+" "+new Win32Exception(err).Message+"  请核对设备连接和 Windows\\INF\\setupapi.dev.log。");
        Log(d+" 驱动包已提交。"+(Installed(d)?"已检测到服务。":"未检测到服务，可能仅预装，请核对目标设备。"));
     }catch(Exception ex){errors++;Log(d+"："+ex.Message);}
  }
- Log(errors==0?"所选步骤完成。":"有 "+errors+" 项未完成，其他已完成的组件已保留。");
+ if(pending>0)Log("有 "+pending+" 个驱动包已入库，设备挂载待确认。");
+ if(errors>0)Log("有 "+errors+" 项未完成，其他已完成的组件已保留。");
+ else if(pending==0)Log("所选步骤完成。");
  if(reboot)Log("请手动重启虚拟机。");
  }catch(Exception ex){Log("未完成："+ex.Message);}
  finally{run.Enabled=true;}
