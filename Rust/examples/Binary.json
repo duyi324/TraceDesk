@@ -1,0 +1,35 @@
+{
+  "mode": 1,
+  "delim": 0,
+  "end": 0,
+  "header": "AA 55",
+  "size": 9,
+  "le": true,
+  "check": 1,
+  "fields": [
+    {
+      "name": "温度",
+      "unit": "°C",
+      "index": 2,
+      "kind": 3,
+      "factor": 0.1,
+      "offset": 0.0
+    },
+    {
+      "name": "湿度",
+      "unit": "%",
+      "index": 4,
+      "kind": 2,
+      "factor": 0.1,
+      "offset": 0.0
+    },
+    {
+      "name": "电压",
+      "unit": "V",
+      "index": 6,
+      "kind": 2,
+      "factor": 0.001,
+      "offset": 0.0
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+/out/
+/target/
+/Rust/target/
+/Drivers/obj/
+*.exe
+*.pdb
+*.sys
+*.cat
+*.cer
+*.pfx
+*.p12
+*.key
+*.obj
+*.res
+*.zip
+*.log
+.vs/

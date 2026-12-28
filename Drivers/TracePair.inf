@@ -1,0 +1,43 @@
+[Version]
+Signature="$WINDOWS NT$"
+Class=System
+ClassGuid={4d36e97d-e325-11ce-bfc1-08002be10318}
+Provider=%Vendor%
+CatalogFile=TracePair.cat
+DriverVer=05/05/2026,0.2.0.0
+PnpLockdown=1
+
+[DestinationDirs]
+Files=13
+
+[SourceDisksNames]
+1=%Vendor%,,,
+
+[SourceDisksFiles]
+TracePair.sys=1
+
+[Files]
+TracePair.sys
+
+[DefaultInstall.NTamd64]
+CopyFiles=Files
+
+[DefaultInstall.NTamd64.Services]
+AddService=TracePair,0,Service
+
+[Service]
+DisplayName=%Title%
+ServiceType=1
+StartType=2
+ErrorControl=1
+ServiceBinary=%13%\TracePair.sys
+
+[DefaultInstall.NTamd64.Wdf]
+KmdfService=TracePair,Framework
+
+[Framework]
+KmdfLibraryVersion=1.31
+
+[Strings]
+Vendor="TraceDesk Lab"
+Title="TraceDesk TracePair"
