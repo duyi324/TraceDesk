@@ -729,7 +729,18 @@ impl Desk {
                     self.follow = false
                 }
                 let selected = self.selected.as_ref().is_some_and(|s| Arc::ptr_eq(s, p));
-                if selected {
+                if self.dir == 0 {
+                    let alt = self.layout.stripes && i % 2 == 1;
+                    fill(u, row, 0, merged_row(p.rx, alt, res.hovered(), selected));
+                    if selected {
+                        fill(
+                            u,
+                            r(x + 1., row.top(), 3., 32.),
+                            0,
+                            if p.rx { TEAL } else { BLUE },
+                        )
+                    }
+                } else if selected {
                     fill(u, row, 0, ICE);
                     fill(u, r(x + 1., row.top(), 3., 32.), 0, BLUE)
                 } else if res.hovered() {
@@ -1824,7 +1835,18 @@ impl Desk {
                 let selected = self.selected.as_ref().is_some_and(|q| Arc::ptr_eq(p, q));
                 let origin = row.left();
                 let yy = row.center().y;
-                if selected {
+                if dir == 0 {
+                    let alt = self.layout.stripes && i % 2 == 1;
+                    fill(
+                        u,
+                        row,
+                        0,
+                        merged_row(p.rx, alt, response.hovered(), selected),
+                    );
+                    if selected {
+                        fill(u, r(origin, row.top(), 3., line_h), 0, tint)
+                    }
+                } else if selected {
                     fill(u, row, 0, if p.rx { c(0xe8faf5) } else { ICE });
                     fill(u, r(origin, row.top(), 3., line_h), 0, tint)
                 } else if response.hovered() {

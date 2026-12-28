@@ -1265,7 +1265,15 @@ impl Pane {
                                     vec2(width.max(s.chars().count() as f32 * 8. + 20.), 23.),
                                     Sense::click(),
                                 );
-                                if i % 2 == 0 {
+                                if a.page == 0 && !a.only_rx {
+                                    let p = &self.rows[if use_filter { filtered[i] } else { i }];
+                                    fill(
+                                        ui,
+                                        rect,
+                                        0,
+                                        merged_row(p.rx, i % 2 == 1, res.hovered(), false),
+                                    )
+                                } else if i % 2 == 0 {
                                     fill(ui, rect, 3, c(0xf4f8fd))
                                 }
                                 mono(ui, rect.left() + 5., rect.center().y, s, 13., color);

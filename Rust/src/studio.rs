@@ -1114,7 +1114,14 @@ impl Pane {
                         vec2(width.max(155. + body.chars().count() as f32 * 8.), 24.),
                         Sense::click(),
                     );
-                    if res.hovered() || i % 2 == 0 {
+                    if self.d.dir == 0 {
+                        fill(
+                            ui,
+                            rect,
+                            0,
+                            merged_row(p.rx, i % 2 == 1, res.hovered(), false),
+                        )
+                    } else if res.hovered() || i % 2 == 0 {
                         fill(ui, rect, 2, if res.hovered() { ICE } else { c(0xf5f8fc) })
                     }
                     let x = rect.left() + 4.;

@@ -16,6 +16,42 @@ pub const TEAL: C = c(0x007c70);
 pub const BLUE: C = c(0x355fd1);
 pub const ICE: C = c(0xeaf0ff);
 pub const GREEN: C = c(0xdff8f1);
+
+pub fn merged_row(rx: bool, alternate: bool, hovered: bool, selected: bool) -> C {
+    let shades = if rx {
+        [0xf1fcf8, 0xe0f6ef, 0xceefe6, 0xb9e8da]
+    } else {
+        [0xf3f6ff, 0xe5edff, 0xd7e4ff, 0xc5d8ff]
+    };
+    c(shades[if selected {
+        3
+    } else if hovered {
+        2
+    } else {
+        alternate as usize
+    }])
+}
+
+#[test]
+fn merged_rows_keep_direction_and_state_distinct() {
+    let mut seen = Vec::new();
+    for rx in [true, false] {
+        for (alt, hover, selected) in [
+            (false, false, false),
+            (true, false, false),
+            (false, true, false),
+            (false, false, true),
+        ] {
+            let color = merged_row(rx, alt, hover, selected);
+            assert!(!seen.contains(&color));
+            seen.push(color);
+        }
+        assert_eq!(
+            merged_row(rx, true, true, true),
+            merged_row(rx, false, false, true)
+        );
+    }
+}
 pub fn setup(ctx: &Context, font: usize) {
     let mut f = FontDefinitions::default();
     if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\msyh.ttc") {
