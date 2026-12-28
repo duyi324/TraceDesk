@@ -14,7 +14,7 @@ use std::{
 };
 use windows_sys::Win32::{Foundation::INVALID_HANDLE_VALUE, Storage::FileSystem::*};
 
-pub const MODES: [&str; 4] = ["串口直连", "串口旁路", "USB 旁路", "演示数据"];
+pub const MODES: [&str; 4] = ["串口直连", "串口监控", "USB 监控", "演示数据"];
 pub const MAX: usize = 10000;
 #[derive(Clone, PartialEq)]
 pub struct Config {
@@ -403,7 +403,7 @@ fn run(
         if let Some(state) = c.dtr {
             builder = builder.dtr_on_open(state)
         }
-        let mut port=builder.open().with_context(||format!("串口直连 · {} 打开失败。请检查参数并关闭占用端口的程序。监听其他软件请选串口旁路。",c.name))?;
+        let mut port=builder.open().with_context(||format!("串口直连 · {} 打开失败。请检查参数并关闭占用端口的程序。监控其他程序的收发请选“串口监控”。",c.name))?;
         if c.flow != 1 {
             if let Some(state) = c.rts {
                 port.write_request_to_send(state).context("设置 RTS 失败")?
@@ -434,7 +434,7 @@ fn run(
             let err = std::io::Error::last_os_error();
             let hint = match err.raw_os_error() {
                 Some(5 | 32) => {
-                    "请检查其他 TraceDesk 进程是否独占此通道，以及驱动访问权限。旁路不要求关闭串口助手。"
+                    "请检查其他 TraceDesk 进程是否独占此通道，以及驱动访问权限。监控不要求关闭串口调试助手。"
                 }
                 Some(2 | 3) => "通道已消失，请刷新设备树并重新选择接口。",
                 _ => "请检查驱动状态及设备连接。",

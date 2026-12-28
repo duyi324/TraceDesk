@@ -170,7 +170,7 @@ impl Node {
         } else if self.stack.is_empty() {
             "未确定"
         } else {
-            "未挂载旁路"
+            "未挂载监控驱动"
         }
     }
     pub fn ids(&self) -> String {
@@ -220,7 +220,7 @@ impl Node {
             ("驱动版本", self.version.clone()),
             ("设备状态", self.problem.clone()),
             ("驱动栈", self.stack.clone()),
-            ("采集通道", format!("{}  {}", self.channel, self.status())),
+            ("监控通道", format!("{}  {}", self.channel, self.status())),
             ("通道匹配", self.mapping.clone()),
             ("通道诊断", self.diagnostic.clone()),
             ("兼容 ID", self.compatible.clone()),
@@ -295,11 +295,11 @@ fn associate(rows: &mut [Node], mode: usize, channels: &[(String, String)]) {
             n.legacy = true;
             "仅一个设备及旧版通道"
         } else if !n.peer.is_empty() {
-            "虚拟端口的 TracePair 旁路未就绪，请检查驱动并重启。"
+            "虚拟端口的 TracePair 监控未就绪，请检查驱动并重启。"
         } else if physical.is_empty() {
-            "驱动栈中已有过滤器，但未发现采集通道。请升级对应驱动并重启虚拟机。"
+            "驱动栈中已有过滤器，但未发现监控通道。请升级对应驱动并重启虚拟机。"
         } else if channels.iter().any(|(_, key)| key.is_empty()) {
-            "存在无设备标识的旧通道，无法区分多个接口。请升级旁路驱动并重启虚拟机。"
+            "存在无设备标识的旧通道，无法区分多个接口。请升级监控驱动并重启虚拟机。"
         } else {
             "驱动通道与当前接口无法唯一匹配。请刷新，若仍失败，请复制设备详情中的通道诊断。"
         }
@@ -596,7 +596,7 @@ impl Browser {
                 ui.label(RichText::new("设备浏览器").size(20.).color(TEXT).strong());
                 ui.label(
                     RichText::new(format!(
-                        "  {} 个节点   /   {} 个采集通道",
+                        "  {} 个节点   /   {} 个监控通道",
                         self.rows.len(),
                         self.channels.len()
                     ))
@@ -623,7 +623,7 @@ impl Browser {
                         .margin(vec2(9., 7.))
                         .hint_text("搜索名称、COM、VID、PID 或驱动"),
                 );
-                for (i, s) in ["设备树", "全部串口", "已挂载旁路"].iter().enumerate() {
+                for (i, s) in ["设备树", "全部串口", "已挂载监控驱动"].iter().enumerate() {
                     if segment(ui, self.filter == i, s, 94.) {
                         self.filter = i
                     }
@@ -811,7 +811,7 @@ impl Browser {
                                 && ui
                                     .add_enabled(
                                         !live,
-                                        Button::new("选择串口直连").min_size(vec2(90., 34.)),
+                                        Button::new("选择直连（独占）").min_size(vec2(90., 34.)),
                                     )
                                     .clicked()
                             {
@@ -823,9 +823,9 @@ impl Browser {
                                         !live,
                                         Button::new(
                                             RichText::new(if n.tap() == 1 {
-                                                "选择串口旁路"
+                                                "选择串口监控"
                                             } else {
-                                                "选择 USB 旁路"
+                                                "选择 USB 监控"
                                             })
                                             .color(WHITE),
                                         )
@@ -846,9 +846,9 @@ impl Browser {
             });
             ui.separator();
             let mut msg = if live {
-                "正在采集，请先停止再切换设备。"
+                "正在监控，请先停止再切换设备。"
             } else {
-                "选择设备后点击右侧按钮。没有旁路通道的设备只能查看信息或使用直连。"
+                "选择设备后点击右侧按钮。没有监控通道的设备只能查看信息或使用直连。"
             };
             if self.rows.get(self.selected).is_some_and(|n| n.legacy) {
                 msg = "仅有一个同类通道与一个匹配节点，由数量推断。"

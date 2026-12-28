@@ -173,7 +173,7 @@ impl Desk {
         let dialog = rfd::FileDialog::new().add_filter("TraceDesk", &["jsonl"]);
         if open {
             if self.session.is_some() {
-                self.notice = "请先停止采集再打开文件。".into();
+                self.notice = "请先停止监控再打开文件。".into();
                 return;
             }
             if let Some(path) = dialog.pick_file() {
@@ -217,7 +217,7 @@ impl Desk {
                 match record {
                     Ok(p) => self.push(p),
                     Err(e) => {
-                        self.notice = format!("采集停止 · {e:#}");
+                        self.notice = format!("监控停止 · {e:#}");
                         self.session = None;
                         break;
                     }
@@ -298,7 +298,7 @@ impl Desk {
             if self.cfg.mode == 0 {
                 "串口"
             } else {
-                "采集通道"
+                "监控通道"
             },
             13.,
             SUB,
@@ -353,7 +353,7 @@ impl Desk {
             );
         } else {
             let msg = match self.cfg.mode {
-                1 => ["记录其他程序的串口读写。", "需安装 TraceSerial 驱动。"],
+                1 => ["实体串口需 TraceSerial。", "虚拟串口由 TracePair 监控。"],
                 2 => ["监控 Bulk 和 Interrupt 传输。", "需安装 TraceUSB 驱动。"],
                 _ => ["模拟温度查询和设备响应。", "演示不会访问硬件。"],
             };
@@ -380,7 +380,7 @@ impl Desk {
             ui,
             r(20., y, 198., 43.),
             "capture",
-            if live { "停止采集" } else { "开始采集" },
+            if live { "停止监控" } else { "开始监控" },
             if live { c(0xffc2bc) } else { MINT },
             NAV,
             if live { 9 } else { 3 },
@@ -424,11 +424,11 @@ impl Desk {
         let (state, col, fg) = if self.snapshot.is_some() {
             ("显示暂停", c(0xffedcc), c(0x9b5300))
         } else if self.session.is_some() {
-            ("采集中", GREEN, TEAL)
+            ("监控中", GREEN, TEAL)
         } else if self.cfg.mode == 3 {
             ("演示模式", ICE, BLUE)
         } else {
-            ("待采集", c(0xe1e8f2), DIM)
+            ("待监控", c(0xe1e8f2), DIM)
         };
         fill(ui, r(x + 106., 12., 84., 24.), 13, col);
         ui.painter().circle_filled(pos2(x + 118., 24.), 3.5, fg);
@@ -689,9 +689,9 @@ impl Desk {
                 if !rows.is_empty() {
                     "暂无匹配数据"
                 } else if self.session.is_some() {
-                    "正在采集"
+                    "正在监控"
                 } else {
-                    "等待采集"
+                    "等待监控"
                 },
                 15.,
                 TEXT,
@@ -704,7 +704,7 @@ impl Desk {
                 } else if self.session.is_some() {
                     "正在等待设备数据"
                 } else {
-                    "选择左侧数据源并开始采集，或打开已有记录"
+                    "选择左侧数据源并开始监控，或打开已有记录"
                 },
                 13.,
                 DIM,
@@ -1025,7 +1025,7 @@ impl Desk {
             heading(
                 ui,
                 "虚拟串口管理",
-                "TracePair  ·  每对独立收发，两端均支持旁路",
+                "TracePair  ·  每对独立收发，两端均支持监控",
                 10,
             );
             ui.set_width(540.);
@@ -1167,7 +1167,7 @@ impl Desk {
             } else if !self.status.auto {
                 "当前驱动未设为自动启动，请升级 TracePair。"
             } else {
-                "端口号 1–999。移除前请断开本对的直连和旁路，其他串口对不受影响。"
+                "端口号 1–999。移除前请断开本对的直连和监控，其他串口对不受影响。"
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if action(ui, "关闭", false) {

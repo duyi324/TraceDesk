@@ -69,7 +69,7 @@ class Setup:Form{
  LabelAt("TraceDesk    /    选择安装组件",17,39,16,Color.MidnightBlue);
  LabelAt("仅供 Windows 10 / 11 x64 测试虚拟机。请先创建快照，关闭采集及串口工具。",62,47,10,Color.DarkSlateGray);
  bool trusted=Trusted();
- string[] titles={"TraceDesk 上位机 0.7.0    "+path,"串口旁路    常见串口芯片及 MicroLink","USB 旁路    WinUSB 兼容 ID 及 MicroLink 调试接口","虚拟串口    TracePair · 多对、开机恢复、旁路","测试证书    本机受信任根和受信任发布者","创建或修复桌面快捷方式    TraceDesk（所有用户）"};
+ string[] titles={"TraceDesk 上位机 0.7.0    "+path,"串口监控    常见串口芯片及 MicroLink","USB 监控    WinUSB 兼容 ID 及 MicroLink 调试接口","虚拟串口    TracePair · 多对、开机恢复、监控","测试证书    本机受信任根和受信任发布者","创建或修复桌面快捷方式    TraceDesk（所有用户）"};
  for(int i=0;i<6;i++){
  bool exists=i==0?SameApp():i==4?trusted:i==5?File.Exists(LinkPath()):Installed(drivers[i-1])&&SamePackage(drivers[i-1]);
  bool staged=(i==1||i==2)&&!exists&&SamePackage(drivers[i-1]);
@@ -190,7 +190,7 @@ class Setup:Form{
          pending++;
          Log(d+" 驱动包已入库，尚未确认挂载到目标设备。"+(registered?"服务已注册。":"服务尚未注册。"));
          if(err==259)Log("Windows 返回 259，当前没有匹配设备，或系统已选用优先级更高或更新的驱动。");
-         Log(d=="TraceSerial"?"连接支持的实体串口后检查旁路通道。虚拟串口只需 TracePair。":"连接支持的 USB 接口后检查旁路通道。");
+         Log(d=="TraceSerial"?"连接支持的实体串口后检查监控通道。虚拟串口只需 TracePair。":"连接支持的 USB 接口后检查监控通道。");
          continue;
        }
        if(err==259&&registered&&stored){Log(d+" 返回 259，已核对同一驱动包和服务，无需重复安装。");continue;}

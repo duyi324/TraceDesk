@@ -4,11 +4,11 @@ Windows x64 设备监控与串口调试工具。当前版本供 Windows 10 2004 
 
 ## 项目结构
 
-- Rust 包含桌面应用、设备树、会话视图、串口助手和协议示例。
-- Drivers 包含 TraceSerial 和 TraceUSB 过滤驱动，以及 TracePair 虚拟串口驱动。虚拟串口使用自己的旁路通道。
+- Rust 包含桌面应用、设备树、会话视图、串口调试助手和协议示例。
+- Drivers 包含 TraceSerial 和 TraceUSB 过滤驱动，以及 TracePair 虚拟串口驱动。虚拟串口使用自己的监控通道。
 - Installer 包含单文件安装器及管理员权限清单。
 - [使用说明](docs/Guide.txt) 介绍安装、操作及故障排查。
-- [验收脚本](Tests/Test-TracePair.ps1) 核对虚拟端口配对、双向收发和旁路数据。
+- [验收脚本](Tests/Test-TracePair.ps1) 核对虚拟端口配对、双向收发和监控数据。
 
 ## 构建
 
@@ -29,7 +29,7 @@ Windows x64 设备监控与串口调试工具。当前版本供 Windows 10 2004 
 ## 虚拟机验收
 
 1. 关闭串口应用与旧版 TraceDesk，安装上位机和 TracePair，重启测试虚拟机。
-2. 创建 COM11 ↔ COM12 和 COM13 ↔ COM14。设备树应显示虚拟标识和对端。最多可管理 16 对。关闭所有占用这些端口及旁路的会话。
+2. 创建 COM11 ↔ COM12 和 COM13 ↔ COM14。设备树应显示虚拟标识和对端。最多可管理 16 对。关闭所有占用这些端口及监控的会话。
 3. 在管理员 PowerShell 中运行下列第一条命令。重启后，在打开 TraceDesk 前执行第二条命令核对恢复情况。
 
 ~~~powershell

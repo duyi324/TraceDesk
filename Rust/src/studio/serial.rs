@@ -1295,7 +1295,7 @@ pub(super) fn preview(app: &mut Studio, options: bool) {
     app.layout.zoom = None;
     let mut d = Draft::new(Node {
         id: DEMO.into(),
-        name: "串口助手预览".into(),
+        name: "串口调试助手预览".into(),
         port: "模拟数据".into(),
         ..Default::default()
     });

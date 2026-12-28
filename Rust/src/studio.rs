@@ -683,15 +683,18 @@ impl Draft {
                             "按网卡计数器计算收发速率，无需抓包驱动。"
                         });
                     } else if !self.n.port.is_empty() {
-                        ui.horizontal(|ui| {
-                            ui.selectable_value(&mut self.cfg.mode, 1, "串口旁路");
-                            ui.selectable_value(&mut self.cfg.mode, 0, "直连（独占）");
+                        ui.horizontal_wrapped(|ui| {
+                            ui.selectable_value(&mut self.cfg.mode, 1, "串口监控");
+                            ui.selectable_value(&mut self.cfg.mode, 0, "串口调试助手（独占）");
                         });
                         if self.cfg.mode == 0 {
+                            ui.label("主动打开串口收发数据，请先关闭占用该端口的程序。");
                             serial::settings(ui, &mut self.cfg);
+                        } else {
+                            ui.label("观察其他程序的收发数据，不独占串口。");
                         }
                     } else if self.cfg.mode == 2 {
-                        ui.label("USB 旁路");
+                        ui.label("USB 监控");
                     }
                     self.sync();
                     if matches!(self.cfg.mode, 1 | 2) {
@@ -702,7 +705,7 @@ impl Draft {
                                 ui.colored_label(
                             RED,
                             format!(
-                                "匹配 {rule}，尚未挂载。请确认已升级旁路驱动，重新连接后刷新。"
+                                "匹配 {rule}，尚未挂载。请确认已升级监控驱动，重新连接后刷新。"
                             ),
                         );
                             } else if tree.rows.iter().any(|n| n.parent == self.n.id) {
@@ -713,7 +716,7 @@ impl Draft {
                             } else {
                                 ui.colored_label(
                                     RED,
-                                    "当前旁路包未匹配此接口的硬件 ID 或兼容 ID。",
+                                    "当前监控驱动包未匹配此接口的硬件 ID 或兼容 ID。",
                                 );
                             }
                         } else {
@@ -805,7 +808,7 @@ impl Pane {
     }
     fn start(&mut self, tree: &Tree) {
         if !self.d.valid(tree) {
-            self.error = "设备已断开或采集通道已变化，请重新配置".into();
+            self.error = "设备已断开或监控通道已变化，请重新配置".into();
             return;
         }
         if let Some(message) = access_issue(&self.d.cfg) {
@@ -874,7 +877,7 @@ impl Pane {
             self.assistant.parse(&self.d.protocol, &p)
         }
         if self.recorder.as_ref().is_some_and(|r| !r.send(&p)) {
-            self.error = "录制队列已满或写入失败，已停止采集".into();
+            self.error = "录制队列已满或写入失败，已停止监控".into();
             self.stop();
         }
         self.lost += p.lost as u64;
@@ -1548,7 +1551,7 @@ impl Studio {
                     {
                         self.desk.open_pair()
                     }
-                    ui.menu_button("串口助手", |ui| {
+                    ui.menu_button("串口调试助手", |ui| {
                         for node in self
                             .tree
                             .rows

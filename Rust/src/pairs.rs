@@ -157,7 +157,7 @@ pub fn manage(op: u32, p: &Pair) -> Result<()> {
     {
         let err = std::io::Error::last_os_error();
         let hint = match err.raw_os_error() {
-            Some(170 | 32) => "请先停止两端的直连和旁路会话，再关闭其他占用端口的软件",
+            Some(170 | 32) => "请先停止两端的直连和监控会话，再关闭其他占用端口的软件",
             Some(183 | 80) => "端口号已占用",
             _ => "请刷新串口对列表并核对驱动版本",
         };
