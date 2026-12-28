@@ -314,7 +314,7 @@ fn issue(c: &Config, admin: bool, used: &[String]) -> Option<String> {
     }
     if used.iter().any(|n| n.eq_ignore_ascii_case(&c.name)) {
         return Some(format!(
-            "{} · {} 已在本程序中使用，请先停止已有会话（含经典界面）。",
+            "{} · {} 已在本程序中使用，请先停止已有会话。",
             MODES[c.mode], c.name
         ));
     }

@@ -1,6 +1,6 @@
 #![windows_subsystem = "windows"]
 mod capture;
-mod desk;
+mod dialogs;
 mod inventory;
 mod net;
 mod pairs;

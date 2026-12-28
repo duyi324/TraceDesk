@@ -236,62 +236,6 @@ pub fn btn(ui: &Ui, rect: Rect, id: &str, label: &str, bg: C, fg: C, kind: usize
     );
     response.clicked()
 }
-pub fn edit(ui: &mut Ui, rect: Rect, id: &str, s: &mut String, hint: &str, dark: bool) -> Response {
-    let (bg, fg) = if dark { (PANEL, WHITE) } else { (WHITE, TEXT) };
-    fill(ui, rect, 7, bg);
-    let response = ui.put(
-        rect.shrink2(vec2(8., 2.)),
-        TextEdit::singleline(s)
-            .id_salt(id)
-            .frame(false)
-            .font(FontId::proportional(14.))
-            .text_color(fg)
-            .hint_text(RichText::new(hint).color(SUB))
-            .vertical_align(Align::Center)
-            .desired_width(rect.width() - 16.),
-    );
-    border(
-        ui,
-        rect,
-        7,
-        if response.has_focus() {
-            if dark { MINT } else { BLUE }
-        } else if dark {
-            c(0x314662)
-        } else {
-            LINE
-        },
-    );
-    response
-}
-pub fn combo(ui: &mut Ui, rect: Rect, id: &str, items: &[impl AsRef<str>], idx: &mut usize) {
-    let mut child = ui.new_child(
-        UiBuilder::new()
-            .max_rect(rect)
-            .layout(Layout::top_down(Align::Min)),
-    );
-    let style = child.style_mut();
-    style.visuals.override_text_color = Some(WHITE);
-    style.visuals.widgets.inactive.weak_bg_fill = PANEL;
-    style.visuals.widgets.hovered.weak_bg_fill = c(0x304663);
-    style.visuals.widgets.active.weak_bg_fill = c(0x304663);
-    style.visuals.widgets.open.weak_bg_fill = c(0x304663);
-    style.visuals.widgets.inactive.fg_stroke.color = SUB;
-    style.visuals.widgets.hovered.fg_stroke.color = MINT;
-    style.spacing.interact_size.y = rect.height();
-    style.spacing.button_padding = vec2(9., 4.);
-    ComboBox::from_id_salt(id)
-        .width(rect.width())
-        .selected_text(items.get(*idx).map(|x| x.as_ref()).unwrap_or("未发现设备"))
-        .show_ui(&mut child, |ui| {
-            ui.visuals_mut().override_text_color = Some(TEXT);
-            ui.visuals_mut().widgets.hovered.weak_bg_fill = ICE;
-            for (i, item) in items.iter().enumerate() {
-                ui.selectable_value(idx, i, item.as_ref());
-            }
-        });
-}
-
 pub fn dialog(id: &str) -> Modal {
     Modal::new(Id::new(id))
         .frame(

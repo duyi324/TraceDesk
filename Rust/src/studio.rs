@@ -1,12 +1,14 @@
 mod serial;
 mod views;
 use views::{Recorder, StreamView, VIEWS};
-mod compare;
+mod analysis;
+pub(crate) mod compare;
 mod layout;
+mod navigation;
 mod workspace;
 use crate::{
     capture::*,
-    desk::Desk,
+    dialogs::Dialogs,
     inventory::{self, Node},
     net,
     style::*,
@@ -534,6 +536,8 @@ impl Tree {
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Draft {
+    #[serde(default)]
+    rule: analysis::Rule,
     protocol: serial::Protocol,
     modules: Vec<usize>,
     template: String,
@@ -560,6 +564,7 @@ impl Draft {
             2
         };
         let mut d = Self {
+            rule: Default::default(),
             protocol: serial::Protocol::raw(),
             modules: vec![0, 1, 2, 3],
             template: "{id}  {dir}  {len} B   {hex}  {text}".into(),
@@ -769,6 +774,11 @@ impl Draft {
     }
 }
 struct Pane {
+    frames: analysis::Frames,
+    parsed: analysis::Parsed,
+    edit_rule: Option<analysis::Rule>,
+    offset: usize,
+    word: usize,
     assistant: serial::Assistant,
     id: u64,
     d: Draft,
@@ -786,6 +796,9 @@ struct Pane {
     rates: VecDeque<[f32; 2]>,
     inspect: Option<Packet>,
     reference: Option<Packet>,
+    record: Option<String>,
+    selected: Option<u64>,
+    split: bool,
     delta: bool,
     reconnect: bool,
     waiting: bool,
@@ -796,6 +809,11 @@ impl Pane {
     fn new(id: u64, d: Draft) -> Self {
         Self {
             id,
+            frames: Default::default(),
+            parsed: d.rule.parse().unwrap_or_default(),
+            edit_rule: None,
+            offset: 0,
+            word: 4,
             d,
             assistant: Default::default(),
             stream: Default::default(),
@@ -812,6 +830,9 @@ impl Pane {
             rates: Default::default(),
             inspect: None,
             reference: None,
+            record: None,
+            selected: None,
+            split: false,
             delta: false,
             reconnect: true,
             waiting: false,
@@ -847,6 +868,7 @@ impl Pane {
     fn stop(&mut self) {
         self.waiting = false;
         self.running = false;
+        self.frames.break_stream();
         self.assistant.halt();
         self.worker = None;
         if let Some(mut rec) = self.recorder.take() {
@@ -901,7 +923,7 @@ impl Pane {
         }
         self.lost += p.lost as u64;
         self.counts[(!p.rx) as usize] += p.len as u64;
-        if p.matches(self.d.dir, q) {
+        if p.matches(self.d.dir, q) && self.d.rule.accepts(&self.parsed, &p) {
             self.shown.push_back(p.id)
         }
         self.bytes += p.data.len();
@@ -984,7 +1006,7 @@ impl Pane {
             }
         }
     }
-    fn body(&mut self, ui: &mut Ui, tree: &Tree) {
+    fn body(&mut self, ui: &mut Ui, tree: &Tree, layout: &crate::dialogs::LayoutSpec) {
         ui.spacing_mut().button_padding = vec2(7., 4.);
         ui.spacing_mut().interact_size.y = 23.;
         ui.spacing_mut().item_spacing = vec2(5., 4.);
@@ -993,7 +1015,9 @@ impl Pane {
             return;
         }
         ui.horizontal_wrapped(|ui| {
-            if ui
+            if self.record.is_some() {
+                ui.colored_label(BLUE, "离线");
+            } else if ui
                 .add(
                     Button::new(
                         RichText::new(if self.waiting {
@@ -1039,6 +1063,8 @@ impl Pane {
                 self.reference = None;
                 self.inspect = None;
                 self.stream = Default::default();
+                self.frames = Default::default();
+                self.selected = None;
                 self.rows.clear();
                 self.shown.clear();
                 self.counts = [0; 2];
@@ -1058,8 +1084,19 @@ impl Pane {
             self.graph(ui);
             return;
         }
+        let label = self.rule_label();
+        let framed = self.d.rule.mode != 0;
+        let mut building = false;
+        let (rows, shown) = if framed {
+            self.frames
+                .update(&self.rows, &self.d, &self.parsed, self.running, ui.ctx());
+            building = self.frames.pending(&self.rows);
+            (&self.frames.rows, &mut self.frames.shown)
+        } else {
+            (&self.rows, &mut self.shown)
+        };
         let mut changed = false;
-        let base = self.rows.front().map_or(0, |p| p.id);
+        let base = rows.front().map_or(0, |p| p.id);
         ui.horizontal_wrapped(|ui| {
             ComboBox::from_id_salt("view")
                 .width(126.)
@@ -1072,14 +1109,30 @@ impl Pane {
                         }
                     }
                 });
+            if self.d.view == 0 && ui.selectable_label(self.split, "分栏").clicked() {
+                self.split = true;
+                self.d.dir = 0;
+                changed = true;
+            }
             for (i, v) in ["合并", "RX", "TX"].iter().enumerate() {
-                changed |= ui.selectable_value(&mut self.d.dir, i, *v).changed();
+                if ui
+                    .selectable_label(self.d.dir == i && !(self.d.view == 0 && self.split), *v)
+                    .clicked()
+                {
+                    self.split = false;
+                    self.d.dir = i;
+                    changed = true;
+                }
             }
             changed |= ui
                 .add(
                     TextEdit::singleline(&mut self.d.q)
                         .hint_text("筛选")
-                        .desired_width(85.),
+                        .desired_width(if ui.max_rect().width() < 360. {
+                            54.
+                        } else {
+                            85.
+                        }),
                 )
                 .changed();
             ui.checkbox(&mut self.follow, "跟随");
@@ -1089,15 +1142,30 @@ impl Pane {
             }
             if changed {
                 let q = self.d.q.trim().to_ascii_uppercase();
-                self.shown = self
-                    .rows
+                *shown = rows
                     .iter()
-                    .filter(|p| p.matches(self.d.dir, &q))
+                    .filter(|p| p.matches(self.d.dir, &q) && self.d.rule.accepts(&self.parsed, p))
                     .map(|p| p.id)
                     .collect();
             }
+            if ui
+                .selectable_label(framed || self.d.rule.filters(), label)
+                .clicked()
+            {
+                self.edit_rule = Some(self.d.rule.clone());
+            }
+            if framed {
+                ui.weak(format!("{} 帧", shown.len()));
+                if self.frames.dropped > 0 {
+                    ui.colored_label(RED, format!("丢弃 {} 段", self.frames.dropped));
+                }
+            }
+            if building {
+                ui.weak("组帧中…");
+                return;
+            }
             ui.menu_button("导出", |ui| {
-                ui.weak(format!("当前筛选  {} 条", self.shown.len()));
+                ui.weak(format!("当前筛选  {} 条", shown.len()));
                 for (i, f) in FORMATS.iter().enumerate() {
                     if ui.button(f.0).clicked() {
                         self.fmt = i;
@@ -1109,7 +1177,7 @@ impl Pane {
                             if let Err(e) = save(
                                 &path,
                                 self.fmt,
-                                self.shown.iter().map(|x| &self.rows[(x - base) as usize]),
+                                shown.iter().map(|x| &rows[(x - base) as usize]),
                             ) {
                                 self.error = e.to_string()
                             }
@@ -1126,6 +1194,34 @@ impl Pane {
             self.stream_view(ui, changed, base);
             return;
         }
+        if self.d.view == 0 {
+            let mut lane = crate::dialogs::Lane {
+                layout,
+                rows,
+                shown,
+                base,
+                split: self.split,
+                follow: &mut self.follow,
+                inspect: &mut self.inspect,
+                selected: &mut self.selected,
+                delta: self.delta,
+            };
+            let rect = ui.available_rect_before_wrap();
+            if rect.height() < 32. {
+                return;
+            }
+            if self.split {
+                let mut a = rect;
+                let mut b = rect;
+                a.max.x = rect.center().x - 1.;
+                b.min.x = rect.center().x + 1.;
+                lane.lane(ui, a, 1);
+                lane.lane(ui, b, 2);
+            } else {
+                lane.lane(ui, rect, self.d.dir);
+            }
+            return;
+        }
         if self.d.view == 10 {
             ui.add(TextEdit::singleline(&mut self.d.template).desired_width(f32::INFINITY));
         }
@@ -1138,8 +1234,8 @@ impl Pane {
                         format!(
                             "累计 {} 条    保留 {} 条    筛选后 {} 条",
                             self.total,
-                            self.rows.len(),
-                            self.shown.len()
+                            rows.len(),
+                            shown.len()
                         ),
                     );
                     let sum = (self.counts[0] as f64 + self.counts[1] as f64).max(1.);
@@ -1186,22 +1282,19 @@ impl Pane {
         ScrollArea::both()
             .auto_shrink([false, false])
             .stick_to_bottom(self.follow)
-            .show_rows(ui, 24., self.shown.len(), |ui, range| {
+            .show_rows(ui, 24., shown.len(), |ui, range| {
                 for i in range {
-                    let p = &self.rows[(self.shown[i] - base) as usize];
+                    let p = &rows[(shown[i] - base) as usize];
                     let body = views::render(
                         self.d.view,
                         p,
-                        i.checked_sub(1)
-                            .map(|k| &self.rows[(self.shown[k] - base) as usize]),
+                        i.checked_sub(1).map(|k| &rows[(shown[k] - base) as usize]),
                         &self.d.template,
                     );
                     let body = if self.delta {
                         let dt = i
                             .checked_sub(1)
-                            .map(|k| {
-                                compare::elapsed(&self.rows[(self.shown[k] - base) as usize], p)
-                            })
+                            .map(|k| compare::elapsed(&rows[(shown[k] - base) as usize], p))
                             .unwrap_or_else(|| "—".into());
                         format!("{dt:>12}   {body}")
                     } else {
@@ -1251,7 +1344,7 @@ fn demo_source() -> Node {
 }
 pub struct Studio {
     logo: TextureHandle,
-    desk: Desk,
+    desk: Dialogs,
     tree: Tree,
     panes: Vec<Pane>,
     draft: Option<Draft>,
@@ -1267,8 +1360,8 @@ pub struct Studio {
 impl Studio {
     pub fn new(ctx: &Context, preview: Option<PathBuf>) -> Self {
         let args = |s: &str| std::env::args_os().any(|a| a == s);
-        let mut desk = Desk::new(ctx, preview.clone());
-        desk.classic = args("--classic");
+        let desk = Dialogs::new(ctx, preview.clone());
+
         let (tx, rx) = mpsc::sync_channel(1);
         let (refresh, trigger) = mpsc::channel();
         let wake = ctx.clone();
@@ -1402,6 +1495,9 @@ impl Studio {
             if args("--workspace") {
                 app.workspace.open = true;
             }
+            if args("--rules") && !app.panes.is_empty() {
+                app.panes[0].edit_rule = Some(Default::default());
+            }
             if args("--compare") && !app.panes.is_empty() {
                 let p = &mut app.panes[0];
                 p.delta = true;
@@ -1441,11 +1537,10 @@ impl Studio {
                 ctx.request_repaint_after(Duration::from_millis(36))
             }
         }
-        if self.desk.classic {
-            self.desk.draw(ctx);
-            return;
+        self.desk.layout_dialog(ctx);
+        if !self.desk.notice.is_empty() {
+            self.notice = std::mem::take(&mut self.desk.notice);
         }
-        self.desk.poll(ctx);
         if ctx.style().visuals.widgets.inactive.bg_fill != c(0xf0f4fb) {
             let mut st = (*ctx.style()).clone();
             st.visuals.widgets.inactive.bg_fill = c(0xf0f4fb);
@@ -1476,71 +1571,8 @@ impl Studio {
             ctx.request_repaint_after(Duration::from_millis(33))
         }
         let mut open = None;
-        TopBottomPanel::top("tools")
-            .frame(
-                Frame::new()
-                    .fill(NAV)
-                    .inner_margin(Margin::symmetric(14, 9)),
-            )
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().button_padding = vec2(9., 5.);
-                    let (a, _) = ui.allocate_exact_size(vec2(28., 28.), Sense::hover());
-                    ui.painter()
-                        .image(self.logo.id(), a, r(0., 0., 1., 1.), WHITE);
-                    ui.label(RichText::new("TraceDesk").size(19.).strong().color(WHITE));
-                    ui.add_space(10.);
-                    let tool = |ui: &mut Ui, s: &str| {
-                        ui.add(
-                            Button::new(RichText::new(s).color(WHITE))
-                                .fill(PANEL)
-                                .stroke(Stroke::NONE)
-                                .corner_radius(6),
-                        )
-                        .clicked()
-                    };
-                    if tool(ui, "设备树") {
-                        self.side = !self.side
-                    }
-                    if tool(ui, "详情") {
-                        self.details = !self.details
-                    }
-                    if tool(ui, "刷新") {
-                        let _ = self.refresh.send(());
-                    }
-                    if tool(ui, "工作区") {
-                        self.workspace.open = true;
-                    }
-                    if tool(ui, "诊断") {
-                        self.show_diagnostics();
-                    }
-                    ui.add_space(5.);
-                    for (i, label) in ["平铺", "上下", "左右", "层叠"].iter().enumerate() {
-                        if tool(ui, label) {
-                            self.layout = Default::default();
-                            self.layout.mode = i;
-                        }
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if tool(ui, "经典界面") {
-                            self.desk.classic = true
-                        }
-                        if tool(ui, "停止全部") {
-                            for p in &mut self.panes {
-                                p.stop()
-                            }
-                        }
-                        ui.label(
-                            RichText::new(format!(
-                                "{} / {}  运行中",
-                                self.panes.iter().filter(|p| p.running).count(),
-                                self.panes.len()
-                            ))
-                            .color(MINT),
-                        );
-                    });
-                });
-            });
+        let mut show_wave_demo = false;
+        self.navigation(ctx, &mut open, &mut show_wave_demo);
         if self.details {
             TopBottomPanel::bottom("info")
                 .resizable(true)
@@ -1572,88 +1604,22 @@ impl Studio {
                 .frame(Frame::new().fill(WHITE).inner_margin(10))
                 .show(ctx, |ui| {
                     ui.spacing_mut().item_spacing = vec2(4., 7.);
-                    let mut active: HashSet<String> = self
+                    let active: HashSet<String> = self
                         .panes
                         .iter()
                         .filter(|p| p.running)
                         .map(|p| p.d.n.id.clone())
                         .collect();
-                    if let Some((mode, name)) = self.desk.monitor() {
-                        for node in &self.tree.rows {
-                            if (mode == 0 && node.port == name)
-                                || (mode > 0 && node.channel == name)
-                            {
-                                active.insert(node.id.clone());
-                            }
-                        }
-                    }
                     if let Some(n) = self.tree.panel(ui, &active) {
                         open = Some(n)
                     }
                 });
         }
-        let mut show_wave_demo = false;
         let mut area = Rect::NOTHING;
         CentralPanel::default()
             .frame(Frame::new().fill(BG).inner_margin(9))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    if ui
-                        .add(Button::new(RichText::new("+  新建会话").color(WHITE)).fill(BLUE))
-                        .clicked()
-                    {
-                        open = Some(
-                            self.tree
-                                .selected
-                                .as_ref()
-                                .filter(|n| self.tree.live(&n.id).is_some())
-                                .cloned()
-                                .or_else(|| {
-                                    self.tree
-                                        .rows
-                                        .iter()
-                                        .find(|n| {
-                                            !self.tree.removed(&n.id)
-                                                && (!n.port.is_empty()
-                                                    || !n.channel.is_empty()
-                                                    || n.net.is_some())
-                                        })
-                                        .cloned()
-                                })
-                                .unwrap_or_else(demo_source),
-                        );
-                    }
-                    if ui
-                        .button("虚拟串口")
-                        .on_hover_text("创建或移除虚拟串口对")
-                        .clicked()
-                    {
-                        self.desk.open_pair()
-                    }
-                    ui.menu_button("串口调试助手", |ui| {
-                        for node in self
-                            .tree
-                            .rows
-                            .iter()
-                            .filter(|n| !n.port.is_empty() && !self.tree.removed(&n.id))
-                        {
-                            if ui.button(node.title()).clicked() {
-                                let mut draft = Draft::new(node.clone());
-                                draft.cfg.mode = 0;
-                                draft.sync();
-                                self.draft = Some(draft);
-                                ui.close_menu();
-                            }
-                        }
-                        ui.separator();
-                        if ui.button("波形演示 · 模拟数据").clicked() {
-                            show_wave_demo = true;
-                            ui.close_menu()
-                        }
-                    });
-                    if ui.button("演示").clicked() {
-                        open = Some(demo_source())
-                    }
                     if !self.notice.is_empty() {
                         ui.colored_label(RED, &self.notice);
                     } else if self.panes.is_empty() {
@@ -1665,7 +1631,12 @@ impl Studio {
                                     .button(format!(
                                         "{}  {}",
                                         p.id,
-                                        p.d.n.title().chars().take(14).collect::<String>()
+                                        p.record
+                                            .clone()
+                                            .unwrap_or_else(|| p.d.n.title())
+                                            .chars()
+                                            .take(14)
+                                            .collect::<String>()
                                     ))
                                     .clicked()
                                 {
@@ -1738,17 +1709,23 @@ impl Studio {
             self.draft = Some(Draft::new(n))
         }
         self.panes.retain_mut(|p| {
-            let kind = match p.d.cfg.mode {
-                0 => "串口调试助手",
-                4 => "以太网帧",
-                5 => "网卡统计",
-                k => MODES[k],
+            let kind = if p.record.is_some() {
+                "记录"
+            } else {
+                match p.d.cfg.mode {
+                    0 => "串口调试助手",
+                    4 => "以太网帧",
+                    5 => "网卡统计",
+                    k => MODES[k],
+                }
             };
             let title = format!(
                 "{}   {}   ·   {}",
                 p.id,
                 kind,
-                if p.d.cfg.mode == 3 {
+                if let Some(file) = &p.record {
+                    file.clone()
+                } else if p.d.cfg.mode == 3 {
                     "模拟信号".into()
                 } else if !p.d.n.port.is_empty() {
                     p.d.n.port.clone()
@@ -1756,10 +1733,13 @@ impl Studio {
                     p.d.n.title().chars().take(20).collect::<String>()
                 }
             );
-            let visible = self.layout.pane(ctx, area, p, &self.tree, title);
+            let visible = self
+                .layout
+                .pane(ctx, area, p, &self.tree, title, &self.desk.layout);
             if p.d.cfg.mode == 0 {
                 p.serial_dialog(ctx)
             }
+            p.analysis_dialog(ctx);
             p.compare_dialog(ctx);
             visible
         });
@@ -1944,7 +1924,7 @@ mod tests {
                 |c| studio.draw(c),
             );
         };
-        let pos = pos2(433., 68.);
+        let pos = pos2(870., 22.);
         frame(vec![]);
         frame(vec![Event::PointerMoved(pos)]);
         for pressed in [true, false] {

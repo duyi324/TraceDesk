@@ -516,12 +516,17 @@ impl Pane {
                 ..Default::default()
             }
         }
-        let from = self.shown.partition_point(|id| *id <= s.last);
-        let to = (from + 256).min(self.shown.len());
+        let (rows, shown) = if self.d.rule.mode == 0 {
+            (&self.rows, &self.shown)
+        } else {
+            (&self.frames.rows, &self.frames.shown)
+        };
+        let from = shown.partition_point(|id| *id <= s.last);
+        let to = (from + 256).min(shown.len());
         for k in from..to {
-            s.feed(&self.rows[(self.shown[k] - base) as usize])
+            s.feed(&rows[(shown[k] - base) as usize])
         }
-        if to < self.shown.len() {
+        if to < shown.len() {
             ui.ctx().request_repaint()
         }
         while s.lines.front().is_some_and(|l| l.0 < base) {

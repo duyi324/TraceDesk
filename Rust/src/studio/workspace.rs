@@ -29,6 +29,8 @@ struct SessionSpec {
     hw: String,
     draft: Draft,
     follow: bool,
+    #[serde(default)]
+    split: bool,
     delta: bool,
     reconnect: bool,
     frame: Option<[f32; 4]>,
@@ -71,6 +73,7 @@ impl Studio {
         let sessions = self
             .panes
             .iter()
+            .filter(|p| p.record.is_none() && !(p.d.n.id == DEMO && p.d.cfg.mode != 3))
             .map(|p| {
                 let mut draft = p.d.clone();
                 draft.modules.retain(|&m| m < 12);
@@ -84,6 +87,7 @@ impl Studio {
                     hw: n.hw.clone(),
                     draft,
                     follow: p.follow,
+                    split: p.split,
                     delta: p.delta,
                     reconnect: p.reconnect,
                     frame: self
@@ -129,6 +133,7 @@ impl Studio {
         let mut panes = vec![];
         for spec in s.sessions {
             let mut d = spec.draft;
+            d.rule.parse()?;
             let c = &d.cfg;
             ensure!(
                 c.mode <= 5
@@ -157,6 +162,7 @@ impl Studio {
             let id = self.next + panes.len() as u64 + 1;
             let mut p = Pane::new(id, d);
             p.follow = spec.follow;
+            p.split = spec.split && p.d.dir == 0;
             p.delta = spec.delta;
             p.reconnect = spec.reconnect;
             if !p.refresh_target(&self.tree) {
@@ -276,7 +282,7 @@ impl Studio {
             let mut close = false;
             let pop=dialog("workspace").show(ctx,|ui|{
                 ui.set_width(432.);ui.heading("工作区");
-                ui.label("保存设备、布局、视图、过滤条件、串口参数和协议。报文、录制任务和定时发送不随工作区保存。");
+                ui.label("保存设备、布局、视图、过滤条件、串口参数和协议。离线记录、报文、录制任务和定时发送不随工作区保存。");
                 ui.label("打开前请先关闭当前会话。恢复后需手动启动。");
                 ui.add_space(8.);
                 ui.horizontal(|ui|{

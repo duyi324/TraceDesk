@@ -112,6 +112,7 @@ impl LayoutState {
         p: &mut Pane,
         tree: &Tree,
         title: String,
+        layout: &crate::dialogs::LayoutSpec,
     ) -> bool {
         let id = p.id;
         let zoom = self.zoom == Some(id);
@@ -200,7 +201,7 @@ impl LayoutState {
                     ui.scope_builder(UiBuilder::new().max_rect(body), |ui| {
                         ui.set_clip_rect(body.intersect(area));
                         ui.set_width(body.width());
-                        p.body(ui, tree);
+                        p.body(ui, tree, layout);
                     });
                 }
                 if !zoom {
@@ -324,7 +325,7 @@ mod tests {
             frame(&mut studio, vec![]);
         }
         let taller = details();
-        assert!((taller.bottom() - 828.).abs() < 1., "{taller:?}");
+        assert!((taller.bottom() - before.bottom()).abs() < 1., "{taller:?}");
         assert!(
             taller.height() > before.height() + 90.,
             "{before:?} -> {taller:?}"
