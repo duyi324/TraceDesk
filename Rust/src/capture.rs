@@ -16,7 +16,7 @@ use windows_sys::Win32::{Foundation::INVALID_HANDLE_VALUE, Storage::FileSystem::
 
 pub const MODES: [&str; 4] = ["串口直连", "串口监控", "USB 监控", "演示数据"];
 pub const MAX: usize = 10000;
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Config {
     pub mode: usize,
     pub name: String,
@@ -441,6 +441,7 @@ fn run(
             };
             bail!("{} · {} 打开失败。{err}。{hint}", MODES[c.mode], c.name)
         }
+        opened.store(true, Ordering::Release);
         Some(unsafe { File::from_raw_handle(h) })
     } else {
         None

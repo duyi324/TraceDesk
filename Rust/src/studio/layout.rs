@@ -4,8 +4,8 @@ pub(super) struct LayoutState {
     pub mode: usize,
     pub zoom: Option<u64>,
     pub frames: HashMap<u64, Rect>,
-    x: Vec<f32>,
-    y: Vec<f32>,
+    pub(super) x: Vec<f32>,
+    pub(super) y: Vec<f32>,
 }
 fn cuts(ui: &mut Ui, a: Rect, count: usize, horizontal: bool, v: &mut Vec<f32>) {
     let (start, len, min, cursor) = if horizontal {

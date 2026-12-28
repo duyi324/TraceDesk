@@ -1087,6 +1087,8 @@ impl Pane {
             ui.colored_label(TEAL, format!("RX  {} B", self.counts[0]));
             ui.colored_label(BLUE, format!("TX  {} B", self.counts[1]));
             if ui.button("清空记录").clicked() {
+                self.inspect = None;
+                self.reference = None;
                 self.rows.clear();
                 self.shown.clear();
                 self.bytes = 0;
@@ -1279,7 +1281,7 @@ impl Pane {
                                 mono(ui, rect.left() + 5., rect.center().y, s, 13., color);
                                 if res.double_clicked() && a.page == 0 {
                                     let p = &self.rows[if use_filter { filtered[i] } else { i }];
-                                    self.inspect = Some((p.id, p.data.clone()))
+                                    self.inspect = Some(p.clone())
                                 }
                             }
                         },

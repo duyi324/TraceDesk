@@ -1,7 +1,9 @@
 mod serial;
 mod views;
 use views::{Recorder, StreamView, VIEWS};
+mod compare;
 mod layout;
+mod workspace;
 use crate::{
     capture::*,
     desk::Desk,
@@ -530,13 +532,16 @@ impl Tree {
     }
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Draft {
     protocol: serial::Protocol,
     modules: Vec<usize>,
     template: String,
+    #[serde(skip)]
     folder: Option<PathBuf>,
     capture_dir: usize,
     capture_q: String,
+    #[serde(skip)]
     n: Node,
     cfg: Config,
     view: usize,
@@ -779,7 +784,11 @@ struct Pane {
     counts: [u64; 2],
     lost: u64,
     rates: VecDeque<[f32; 2]>,
-    inspect: Option<(u64, Vec<u8>)>,
+    inspect: Option<Packet>,
+    reference: Option<Packet>,
+    delta: bool,
+    reconnect: bool,
+    waiting: bool,
     fmt: usize,
     follow: bool,
 }
@@ -802,12 +811,17 @@ impl Pane {
             lost: 0,
             rates: Default::default(),
             inspect: None,
+            reference: None,
+            delta: false,
+            reconnect: true,
+            waiting: false,
             fmt: 0,
             follow: true,
         }
     }
     fn start(&mut self, tree: &Tree) {
-        if !self.d.valid(tree) {
+        self.waiting = false;
+        if !self.refresh_target(tree) || !self.d.valid(tree) {
             self.error = "设备已断开或监控通道已变化，请重新配置".into();
             return;
         }
@@ -831,6 +845,7 @@ impl Pane {
         }
     }
     fn stop(&mut self) {
+        self.waiting = false;
         self.running = false;
         self.assistant.halt();
         self.worker = None;
@@ -841,11 +856,15 @@ impl Pane {
         }
     }
     fn sample(&mut self, tree: &Tree) {
+        if self.waiting && self.refresh_target(tree) && self.d.valid(tree) {
+            self.start(tree);
+            return;
+        }
         if !self.running || self.d.cfg.mode == 3 {
             return;
         }
-        if !self.d.valid(tree) {
-            self.stop();
+        if !self.d.valid(tree) || !tree.live(&self.d.n.id).is_some_and(|n| self.same_device(n)) {
+            self.disconnected();
             self.error = "设备已离线或通道发生变化".into();
             return;
         }
@@ -910,8 +929,13 @@ impl Pane {
             match w.input.try_recv() {
                 Ok(Ok(p)) => self.push(p, &q),
                 Ok(Err(e)) => {
+                    let opened = w.opened.load(std::sync::atomic::Ordering::Acquire);
                     self.error = format!("{e:#}");
-                    self.stop();
+                    if opened {
+                        self.disconnected()
+                    } else {
+                        self.stop()
+                    }
                     break;
                 }
                 Err(mpsc::TryRecvError::Empty) => break,
@@ -972,18 +996,33 @@ impl Pane {
             if ui
                 .add(
                     Button::new(
-                        RichText::new(if self.running { "停止" } else { "启动" })
-                            .color(if self.running { RED } else { TEAL }),
+                        RichText::new(if self.waiting {
+                            "取消等待"
+                        } else if self.running {
+                            "停止"
+                        } else {
+                            "启动"
+                        })
+                        .color(if self.running { RED } else { TEAL }),
                     )
                     .fill(if self.running { c(0xffebe9) } else { GREEN }),
                 )
                 .clicked()
             {
-                if self.running {
+                if self.running || self.waiting {
                     self.stop()
                 } else {
                     self.start(tree)
                 }
+            }
+            if matches!(self.d.cfg.mode, 1 | 2)
+                && ui
+                    .checkbox(&mut self.reconnect, "重连")
+                    .on_hover_text("设备重新上线时恢复同一接口的监控")
+                    .changed()
+                && !self.reconnect
+            {
+                self.waiting = false;
             }
             ui.colored_label(TEAL, format!("RX  {} B", self.counts[0]));
             ui.colored_label(BLUE, format!("TX  {} B", self.counts[1]));
@@ -997,6 +1036,8 @@ impl Pane {
                 ui.colored_label(RED, "● 录制");
             }
             if ui.button("清空").clicked() {
+                self.reference = None;
+                self.inspect = None;
                 self.stream = Default::default();
                 self.rows.clear();
                 self.shown.clear();
@@ -1009,6 +1050,9 @@ impl Pane {
         });
         if !self.error.is_empty() {
             ui.colored_label(RED, &self.error);
+        }
+        if self.waiting {
+            ui.colored_label(DIM, "正在等待原设备的监控通道恢复");
         }
         if self.d.cfg.mode == 5 {
             self.graph(ui);
@@ -1039,6 +1083,10 @@ impl Pane {
                 )
                 .changed();
             ui.checkbox(&mut self.follow, "跟随");
+            if matches!(self.d.view, 0..=2 | 4 | 5 | 10 | 11) {
+                ui.checkbox(&mut self.delta, "Δt")
+                    .on_hover_text("与上一条可见报文的时间差（毫秒）");
+            }
             if changed {
                 let q = self.d.q.trim().to_ascii_uppercase();
                 self.shown = self
@@ -1148,6 +1196,17 @@ impl Pane {
                             .map(|k| &self.rows[(self.shown[k] - base) as usize]),
                         &self.d.template,
                     );
+                    let body = if self.delta {
+                        let dt = i
+                            .checked_sub(1)
+                            .map(|k| {
+                                compare::elapsed(&self.rows[(self.shown[k] - base) as usize], p)
+                            })
+                            .unwrap_or_else(|| "—".into());
+                        format!("{dt:>12}   {body}")
+                    } else {
+                        body
+                    };
                     let (rect, res) = ui.allocate_exact_size(
                         vec2(width.max(155. + body.chars().count() as f32 * 8.), 24.),
                         Sense::click(),
@@ -1175,7 +1234,7 @@ impl Pane {
                     );
                     mono(ui, x + 128., y, body, 13., TEXT);
                     if res.double_clicked() {
-                        self.inspect = Some((p.id, p.data.clone()))
+                        self.inspect = Some(p.clone())
                     }
                     res.on_hover_text("双击查看全部字节");
                 }
@@ -1202,6 +1261,7 @@ pub struct Studio {
     refresh: mpsc::Sender<()>,
     notice: String,
     details: bool,
+    workspace: workspace::Tools,
     side: bool,
 }
 impl Studio {
@@ -1252,6 +1312,7 @@ impl Studio {
             refresh,
             notice: String::new(),
             details: true,
+            workspace: Default::default(),
             side: true,
         };
         if preview.is_some() {
@@ -1334,6 +1395,18 @@ impl Studio {
                 app.panes.clear();
                 app.next = 0;
                 self::serial::preview(&mut app, args("--settings"));
+            }
+            if args("--diagnostics") {
+                app.show_diagnostics();
+            }
+            if args("--workspace") {
+                app.workspace.open = true;
+            }
+            if args("--compare") && !app.panes.is_empty() {
+                let p = &mut app.panes[0];
+                p.delta = true;
+                p.reference = p.rows.get(1).cloned();
+                p.inspect = p.rows.back().cloned();
             }
             if args("--config") {
                 let mut d = Draft::new(demo_source());
@@ -1434,6 +1507,12 @@ impl Studio {
                     }
                     if tool(ui, "刷新") {
                         let _ = self.refresh.send(());
+                    }
+                    if tool(ui, "工作区") {
+                        self.workspace.open = true;
+                    }
+                    if tool(ui, "诊断") {
+                        self.show_diagnostics();
                     }
                     ui.add_space(5.);
                     for (i, label) in ["平铺", "上下", "左右", "层叠"].iter().enumerate() {
@@ -1681,49 +1760,10 @@ impl Studio {
             if p.d.cfg.mode == 0 {
                 p.serial_dialog(ctx)
             }
-            if let Some((seq, bytes)) = &p.inspect {
-                let mut close = false;
-                let pop = dialog(&format!("bytes{}", p.id)).show(ctx, |ui| {
-                    ui.set_width(630.);
-                    ui.horizontal(|ui| {
-                        ui.heading(format!("报文 #{}    ·    {} 字节", seq, bytes.len()));
-                        if ui.button("复制 HEX").clicked() {
-                            ctx.copy_text(hex(bytes))
-                        }
-                        if ui.button("关闭").clicked() {
-                            close = true
-                        }
-                    });
-                    ScrollArea::vertical().max_height(366.).show_rows(
-                        ui,
-                        20.,
-                        bytes.len().div_ceil(16),
-                        |ui, rows| {
-                            for i in rows {
-                                let a = i * 16;
-                                let data = &bytes[a..bytes.len().min(a + 16)];
-                                ui.add_sized(
-                                    [625., 20.],
-                                    Label::new(
-                                        RichText::new(format!(
-                                            "{a:06X}    {:<47}   {}",
-                                            hex(data),
-                                            ascii(data)
-                                        ))
-                                        .monospace()
-                                        .color(TEXT),
-                                    ),
-                                );
-                            }
-                        },
-                    );
-                });
-                if close || pop.should_close() {
-                    p.inspect = None;
-                }
-            }
+            p.compare_dialog(ctx);
             visible
         });
+        self.workspace_dialog(ctx);
         if self.desk.pair_dialog(ctx) {
             let _ = self.refresh.send(());
             self.tree.filter = 2;
