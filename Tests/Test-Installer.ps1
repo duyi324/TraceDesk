@@ -1,5 +1,5 @@
 # Inspect the installer without running its elevated entry point.
-param([string]$Package = "$PSScriptRoot\..\out\TraceDesk-Setup-0.7.0-Lab.exe")
+param([string]$Package = "$PSScriptRoot\..\out\TraceDesk-Setup-0.1.0-Lab.exe")
 $ErrorActionPreference = 'Stop'
 $asm = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes((Resolve-Path $Package).Path))
 $names = $asm.GetManifestResourceNames()

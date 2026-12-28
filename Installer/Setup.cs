@@ -11,6 +11,8 @@ using System.Security.Cryptography.X509Certificates;
 using System.Security.Principal;
 using Microsoft.Win32;
 using System.Diagnostics;
+[assembly: AssemblyVersion("0.1.0.0")]
+[assembly: AssemblyFileVersion("0.1.0.0")]
 class Setup:Form{
  const string thumb="E4CC0E01EE7C60C74B8712D3E8F23C1252998534";
  const string pub="TraceDesk-Lab.cer";
@@ -63,13 +65,13 @@ class Setup:Form{
  void LabelAt(string s,int y,int h,float size,Color c){
  var l=new Label{Text=s,Left=24,Top=y,Width=550,Height=h,ForeColor=c,Font=new Font("Microsoft YaHei UI",size)}; Controls.Add(l);}
  Setup(){
- Text="TraceDesk 安装器 0.7.0 · 测试环境";Font=new Font("Microsoft YaHei UI",10);
+ Text="TraceDesk 安装器 0.1.0 · 测试环境";Font=new Font("Microsoft YaHei UI",10);
  Icon=System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);BackColor=Color.White;ClientSize=new Size(600,586);StartPosition=FormStartPosition.CenterScreen;
  FormBorderStyle=FormBorderStyle.FixedDialog;MaximizeBox=false;AutoScaleMode=AutoScaleMode.Dpi;
  LabelAt("TraceDesk    /    选择安装组件",17,39,16,Color.MidnightBlue);
  LabelAt("仅供 Windows 10 / 11 x64 测试虚拟机。请先创建快照，关闭采集及串口工具。",62,47,10,Color.DarkSlateGray);
  bool trusted=Trusted();
- string[] titles={"TraceDesk 上位机 0.7.0    "+path,"串口监控    常见串口芯片及 MicroLink","USB 监控    WinUSB 兼容 ID 及 MicroLink 调试接口","虚拟串口    TracePair · 多对、开机恢复、监控","测试证书    本机受信任根和受信任发布者","创建或修复桌面快捷方式    TraceDesk（所有用户）"};
+ string[] titles={"TraceDesk 上位机 0.1.0    "+path,"串口监控    常见串口芯片及 MicroLink","USB 监控    WinUSB 兼容 ID 及 MicroLink 调试接口","虚拟串口    TracePair · 多对、开机恢复、监控","测试证书    本机受信任根和受信任发布者","创建或修复桌面快捷方式    TraceDesk（所有用户）"};
  for(int i=0;i<6;i++){
  bool exists=i==0?SameApp():i==4?trusted:i==5?File.Exists(LinkPath()):Installed(drivers[i-1])&&SamePackage(drivers[i-1]);
  bool staged=(i==1||i==2)&&!exists&&SamePackage(drivers[i-1]);
