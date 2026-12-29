@@ -27,24 +27,23 @@ impl Decoder {
                     ui.checkbox(&mut self.big, "大端");
                     ui.checkbox(&mut self.packed, "紧凑排列")
                         .on_hover_text("取消后按 1 / 2 / 4 / 8 字节自然对齐");
-                    if ui.button("导入声明").clicked() {
-                        if let Some(path) = rfd::FileDialog::new()
+                    if ui.button("导入声明").clicked()
+                        && let Some(path) = rfd::FileDialog::new()
                             .add_filter("字段声明", &["txt", "h"])
                             .pick_file()
-                        {
-                            let load = || -> Result<String> {
-                                ensure!(std::fs::metadata(&path)?.len() <= 8192, "声明最多 8 KiB");
-                                Ok(std::fs::read_to_string(path)?
-                                    .trim_start_matches('\u{feff}')
-                                    .to_string())
-                            };
-                            match load() {
-                                Ok(s) => {
-                                    self.schema = s;
-                                    self.problem.clear()
-                                }
-                                Err(e) => self.problem = e.to_string(),
+                    {
+                        let load = || -> Result<String> {
+                            ensure!(std::fs::metadata(&path)?.len() <= 8192, "声明最多 8 KiB");
+                            Ok(std::fs::read_to_string(path)?
+                                .trim_start_matches('\u{feff}')
+                                .to_string())
+                        };
+                        match load() {
+                            Ok(s) => {
+                                self.schema = s;
+                                self.problem.clear()
                             }
+                            Err(e) => self.problem = e.to_string(),
                         }
                     }
                 }

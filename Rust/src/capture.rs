@@ -4,7 +4,7 @@ use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::File,
-    io::{BufRead, BufReader, BufWriter, Read, Write},
+    io::{BufReader, BufWriter, Read, Write},
     os::windows::io::FromRawHandle,
     path::Path,
     ptr::null_mut,
@@ -91,13 +91,14 @@ pub fn elevated() -> bool {
     unsafe { IsUserAnAdmin() != 0 }
 }
 pub fn hex(data: &[u8]) -> String {
-    use std::fmt::Write;
+    const DIGITS: &[u8; 16] = b"0123456789ABCDEF";
     let mut s = String::with_capacity(3 * data.len());
     for (i, b) in data.iter().enumerate() {
         if i > 0 {
             s.push(' ')
         }
-        let _ = write!(s, "{b:02X}");
+        s.push(DIGITS[(b >> 4) as usize] as char);
+        s.push(DIGITS[(b & 15) as usize] as char);
     }
     s
 }
@@ -116,7 +117,7 @@ pub fn payload(text: &str, raw: bool) -> Result<Vec<u8>> {
     let data = if raw {
         let s: String = text.chars().filter(|c| !c.is_whitespace()).collect();
         ensure!(
-            s.len() % 2 == 0 && s.bytes().all(|b| b.is_ascii_hexdigit()),
+            s.len().is_multiple_of(2) && s.bytes().all(|b| b.is_ascii_hexdigit()),
             "HEX 需要成对的十六进制数，例如 01 03 FF"
         );
         s.as_bytes()
@@ -138,6 +139,13 @@ struct Wire {
     incoming: bool,
     length: u32,
     data: String,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    lost: u32,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    skipped: u32,
+}
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 #[derive(Clone, Debug)]
 pub struct Packet {
@@ -148,6 +156,7 @@ pub struct Packet {
     pub len: u32,
     pub data: Vec<u8>,
     pub lost: u32,
+    pub skipped: u32,
 }
 impl Packet {
     pub fn new(source: &str, rx: bool, data: Vec<u8>) -> Self {
@@ -159,18 +168,65 @@ impl Packet {
             len: data.len() as u32,
             data,
             lost: 0,
+            skipped: 0,
         }
     }
     pub fn matches(&self, dir: usize, q: &str) -> bool {
         if dir > 0 && (dir == 1) != self.rx {
             return false;
         }
-        q.is_empty()
-            || self.source.to_ascii_uppercase().contains(q)
-            || ascii(&self.data).to_ascii_uppercase().contains(q)
-            || hex(&self.data)
-                .replace(' ', "")
-                .contains(&q.replace(' ', ""))
+        if q.is_empty() {
+            return true;
+        }
+        let query = q.as_bytes();
+        if self
+            .source
+            .as_bytes()
+            .windows(query.len())
+            .any(|s| s.eq_ignore_ascii_case(query))
+            || self.data.windows(query.len()).any(|d| {
+                d.iter().zip(query).all(|(&b, t)| {
+                    let b = if (32..127).contains(&b) { b } else { b'.' };
+                    b.eq_ignore_ascii_case(t)
+                })
+            })
+        {
+            return true;
+        }
+        if !query.iter().all(|b| b.is_ascii_hexdigit() || *b == b' ') {
+            return false;
+        }
+        let digits = query.iter().copied().filter(|b| *b != b' ');
+        let n = digits.clone().count();
+        if n == 0 {
+            return true;
+        }
+        if n > self.data.len() * 2 {
+            return false;
+        }
+        // Match compact HEX without allocating a second hex dump for every candidate.
+        let nibble = |at: usize| {
+            if at.is_multiple_of(2) {
+                self.data[at / 2] >> 4
+            } else {
+                self.data[at / 2] & 15
+            }
+        };
+        let value = |b: u8| {
+            if b.is_ascii_digit() {
+                b - b'0'
+            } else {
+                b.to_ascii_uppercase() - b'A' + 10
+            }
+        };
+        let first = value(digits.clone().next().unwrap());
+        (0..=self.data.len() * 2 - n).any(|at| {
+            nibble(at) == first
+                && digits
+                    .clone()
+                    .enumerate()
+                    .all(|(i, b)| nibble(at + i) == value(b))
+        })
     }
     pub fn size(&self) -> String {
         if self.len == self.data.len() as u32 {
@@ -180,32 +236,47 @@ impl Packet {
         }
     }
 }
+pub const INLINE_BYTES: usize = 32 * 1024 * 1024;
+pub fn decode_record(line: &[u8]) -> Result<Packet> {
+    let w: Wire = serde_json::from_slice(line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(line))?;
+    let data = STANDARD.decode(&w.data)?;
+    ensure!(
+        data.len() <= 65535
+            && data.len() <= w.length as usize
+            && !w.source.is_empty()
+            && w.source.len() <= 1024
+            && !w.source.chars().any(char::is_control),
+        "无效的记录长度或来源"
+    );
+    Ok(Packet {
+        id: w.id,
+        time: DateTime::parse_from_rfc3339(&w.time)?.with_timezone(&Local),
+        source: w.source,
+        rx: w.incoming,
+        len: w.length,
+        data,
+        lost: w.lost,
+        skipped: w.skipped,
+    })
+}
 pub fn load(path: &Path) -> Result<Vec<Packet>> {
     let f = File::open(path)?;
-    ensure!(f.metadata()?.len() <= 75_000_000, "文件过大");
-    let mut result = Vec::new();
-    for line in BufReader::new(f).lines() {
-        let line = line?;
-        let w: Wire = serde_json::from_str(line.trim_start_matches('\u{feff}'))?;
-        let data = STANDARD.decode(&w.data)?;
+    ensure!(
+        f.metadata()?.len() <= 75_000_000,
+        "请使用历史记录索引打开大文件"
+    );
+    let mut reader = BufReader::new(f);
+    let mut result = vec![];
+    let mut buf = vec![];
+    let mut bytes = 0;
+    while crate::archive::read_line(&mut reader, &mut buf)? != 0 {
+        let p = decode_record(&buf)?;
+        bytes += p.data.len();
         ensure!(
-            result.len() < MAX
-                && data.len() <= 65535
-                && data.len() <= w.length as usize
-                && !w.source.is_empty()
-                && w.source.len() <= 1024
-                && !w.source.chars().any(char::is_control),
-            "无效记录或超过 10000 条"
+            result.len() < MAX && bytes <= INLINE_BYTES,
+            "请使用历史记录索引打开大文件"
         );
-        result.push(Packet {
-            id: w.id,
-            time: DateTime::parse_from_rfc3339(&w.time)?.with_timezone(&Local),
-            source: w.source,
-            rx: w.incoming,
-            len: w.length,
-            data,
-            lost: 0,
-        });
+        result.push(p);
     }
     Ok(result)
 }
@@ -226,9 +297,41 @@ pub fn write_json(f: &mut impl Write, p: &Packet) -> Result<()> {
             incoming: p.rx,
             length: p.len,
             data: STANDARD.encode(&p.data),
+            lost: p.lost,
+            skipped: p.skipped,
         },
     )?;
     writeln!(f)?;
+    Ok(())
+}
+pub fn export_header(mut f: impl Write, format: usize) -> Result<()> {
+    if format == 1 {
+        writeln!(
+            f,
+            "\u{feff}Id,Time,Source,Direction,OriginalBytes,CapturedBytes,HEX"
+        )?
+    }
+    Ok(())
+}
+pub fn export_record(mut f: impl Write, format: usize, p: &Packet) -> Result<()> {
+    match format {
+        0 => write_json(&mut f, p)?,
+        1 => writeln!(
+            f,
+            "{},{},\"'{}\",{},{},{},\"{}\"",
+            p.id,
+            p.time.to_rfc3339(),
+            p.source.replace('"', "\"\""),
+            if p.rx { "RX" } else { "TX" },
+            p.len,
+            p.data.len(),
+            hex(&p.data)
+        )?,
+        2 => writeln!(f, "{}", hex(&p.data))?,
+        3 => writeln!(f, "{}", ascii(&p.data))?,
+        4 => f.write_all(&p.data)?,
+        _ => bail!("未知的导出格式"),
+    }
     Ok(())
 }
 pub fn save<'a>(
@@ -236,45 +339,10 @@ pub fn save<'a>(
     format: usize,
     records: impl Iterator<Item = &'a Packet>,
 ) -> Result<()> {
-    let csv = format == 1;
     let mut f = BufWriter::new(File::create(path)?);
-    if csv {
-        writeln!(
-            f,
-            "\u{feff}Id,Time,Source,Direction,OriginalBytes,CapturedBytes,HEX"
-        )?
-    }
+    export_header(&mut f, format)?;
     for p in records {
-        match format {
-            2 => {
-                writeln!(f, "{}", hex(&p.data))?;
-                continue;
-            }
-            3 => {
-                writeln!(f, "{}", ascii(&p.data))?;
-                continue;
-            }
-            4 => {
-                f.write_all(&p.data)?;
-                continue;
-            }
-            _ => {}
-        }
-        if csv {
-            writeln!(
-                f,
-                "{},{},\"'{}\",{},{},{},\"{}\"",
-                p.id,
-                p.time.to_rfc3339(),
-                p.source.replace('"', "\"\""),
-                if p.rx { "RX" } else { "TX" },
-                p.len,
-                p.data.len(),
-                hex(&p.data)
-            )?
-        } else {
-            write_json(&mut f, p)?;
-        }
+        export_record(&mut f, format, p)?
     }
     f.flush()?;
     Ok(())
@@ -303,6 +371,7 @@ fn decode(name: &str, b: &[u8], seq: &mut u32) -> Result<Packet> {
         len,
         data: b[24..24 + used as usize].to_vec(),
         lost,
+        skipped: 0,
     })
 }
 pub fn demo(i: u32) -> Packet {
@@ -322,7 +391,7 @@ fn issue(c: &Config, admin: bool, used: &[String]) -> Option<String> {
     if c.mode > 2 || c.name.is_empty() {
         return None;
     }
-    if used.iter().any(|n| n.eq_ignore_ascii_case(&c.name)) {
+    if c.mode == 0 && used.iter().any(|n| n.eq_ignore_ascii_case(&c.name)) {
         return Some(format!(
             "{} · {} 已在本程序中使用，请先停止已有会话。",
             MODES[c.mode], c.name
@@ -346,7 +415,10 @@ impl Drop for Lease {
     }
 }
 fn reserve(c: &Config) -> Result<Option<Lease>> {
-    if c.mode > 2 {
+    if c.mode > 0 {
+        if let Some(message) = issue(c, elevated(), &[]) {
+            bail!("{message}")
+        }
         return Ok(None);
     }
     let mut used = IN_USE.lock().unwrap();
@@ -360,39 +432,14 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
-pub struct Session {
-    pub opened: Arc<AtomicBool>,
-    pub input: Receiver<Result<Packet>>,
-    pub send: SyncSender<Vec<u8>>,
-}
-impl Session {
-    pub fn start(c: Config) -> Self {
-        let (tx, input) = mpsc::sync_channel(2048);
-        let (send, commands) = mpsc::sync_channel(16);
-        let opened = Arc::new(AtomicBool::new(false));
-        let flag = opened.clone();
-        let lease = reserve(&c);
-        thread::spawn(move || {
-            let result = lease.and_then(|_guard| run(c, &tx, commands, flag));
-            if let Err(e) = result {
-                let _ = tx.send(Err(e));
-            }
-        });
-        Self {
-            input,
-            send,
-            opened,
-        }
-    }
-}
-fn run(
-    c: Config,
-    tx: &SyncSender<Result<Packet>>,
-    commands: Receiver<Vec<u8>>,
-    opened: Arc<AtomicBool>,
-) -> Result<()> {
+mod metrics;
+mod subscriptions;
+pub use metrics::Traffic;
+pub(crate) use subscriptions::Hub;
+pub use subscriptions::Session;
+fn run(c: Config, hub: &Hub, commands: Receiver<Vec<u8>>) -> Result<()> {
     if c.mode == 4 {
-        return crate::net::capture(&c.name, tx, commands);
+        return crate::net::capture(&c.name, hub);
     }
     use serialport::{DataBits::*, Parity, StopBits};
     let mut serial = if c.mode == 0 {
@@ -414,12 +461,12 @@ fn run(
             builder = builder.dtr_on_open(state)
         }
         let mut port=builder.open().with_context(||format!("串口直连 · {} 打开失败。请检查参数并关闭占用端口的程序。监控其他程序的收发请选“串口监控”。",c.name))?;
-        if c.flow != 1 {
-            if let Some(state) = c.rts {
-                port.write_request_to_send(state).context("设置 RTS 失败")?
-            }
+        if c.flow != 1
+            && let Some(state) = c.rts
+        {
+            port.write_request_to_send(state).context("设置 RTS 失败")?
         }
-        opened.store(true, Ordering::Release);
+        hub.ready();
         Some(port)
     } else {
         None
@@ -451,7 +498,7 @@ fn run(
             };
             bail!("{} · {} 打开失败。{err}。{hint}", MODES[c.mode], c.name)
         }
-        opened.store(true, Ordering::Release);
+        hub.ready();
         Some(unsafe { File::from_raw_handle(h) })
     } else {
         None
@@ -459,12 +506,12 @@ fn run(
     let mut seq = 0;
     let mut buf = vec![0; FRAME * 32];
     let mut next = Instant::now();
-    loop {
+    while !hub.stopped() {
         match commands.try_recv() {
             Ok(data) => {
                 if let Some(p) = serial.as_mut() {
                     p.write_all(&data)?;
-                    tx.send(Ok(Packet::new(&c.name, false, data)))?
+                    hub.publish(Packet::new(&c.name, false, data));
                 }
             }
             Err(mpsc::TryRecvError::Disconnected) => return Ok(()),
@@ -475,7 +522,7 @@ fn run(
             if n > 0 {
                 let used = p.read(&mut buf[..n])?;
                 if used > 0 {
-                    tx.send(Ok(Packet::new(&c.name, true, buf[..used].to_vec())))?;
+                    hub.publish(Packet::new(&c.name, true, buf[..used].to_vec()));
                     continue;
                 }
             }
@@ -483,18 +530,19 @@ fn run(
             let n = f.read(&mut buf)?;
             ensure!(n % FRAME == 0, "驱动返回了不完整的记录");
             for chunk in buf[..n].chunks_exact(FRAME) {
-                tx.send(Ok(decode(&c.name, chunk, &mut seq)?))?
+                hub.publish(decode(&c.name, chunk, &mut seq)?);
             }
             if n > 0 {
                 continue;
             }
         } else if Instant::now() >= next {
-            tx.send(Ok(demo(seq)))?;
+            hub.publish(demo(seq));
             seq = seq.wrapping_add(1);
             next = Instant::now() + Duration::from_millis(if seq % 2 == 1 { 90 } else { 550 });
         }
         thread::sleep(Duration::from_millis(7))
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -589,5 +637,5 @@ fn access_checks() {
     c.name = "TraceSerial2".into();
     assert!(issue(&c, false, &[]).unwrap().contains("管理员"));
     assert!(issue(&c, true, &["COM5".into()]).is_none());
-    assert!(issue(&c, true, &["TraceSerial2".into()]).is_some());
+    assert!(issue(&c, true, &["TraceSerial2".into()]).is_none());
 }

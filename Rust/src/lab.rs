@@ -476,8 +476,10 @@ mod tests {
     use super::*;
     #[test]
     fn sample_sensor_and_rtu() {
-        let mut suite = Suite::default();
-        suite.rounds = 65;
+        let suite = Suite {
+            rounds: 65,
+            ..Default::default()
+        };
         let r = run_offline(&suite).unwrap();
         assert!(r.success(), "{:?}", r.results.last());
         assert_eq!(r.passed, 195);

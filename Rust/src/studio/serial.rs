@@ -138,36 +138,32 @@ impl Protocol {
                     self.size = 2 + 2 * self.fields.len();
                 }
             }
-            if ui.button("导入").clicked() {
-                if let Some(path) = rfd::FileDialog::new()
+            if ui.button("导入").clicked()
+                && let Some(path) = rfd::FileDialog::new()
                     .add_filter("协议", &["json"])
                     .pick_file()
-                {
-                    let read = || -> anyhow::Result<Self> {
-                        anyhow::ensure!(std::fs::metadata(&path)?.len() <= 65536, "协议文件过大");
-                        let p: Self = serde_json::from_slice(&std::fs::read(path)?)?;
-                        p.validate().map_err(anyhow::Error::msg)?;
-                        Ok(p)
-                    };
-                    match read() {
-                        Ok(p) => *self = p,
-                        Err(e) => self.note = e.to_string(),
-                    }
+            {
+                let read = || -> anyhow::Result<Self> {
+                    anyhow::ensure!(std::fs::metadata(&path)?.len() <= 65536, "协议文件过大");
+                    let p: Self = serde_json::from_slice(&std::fs::read(path)?)?;
+                    p.validate().map_err(anyhow::Error::msg)?;
+                    Ok(p)
+                };
+                match read() {
+                    Ok(p) => *self = p,
+                    Err(e) => self.note = e.to_string(),
                 }
             }
             if ui
                 .add_enabled(self.validate().is_ok(), Button::new("保存协议"))
                 .clicked()
-            {
-                if let Some(path) = rfd::FileDialog::new()
+                && let Some(path) = rfd::FileDialog::new()
                     .set_file_name("protocol.json")
                     .save_file()
-                {
-                    self.note = match std::fs::write(path, serde_json::to_vec_pretty(self).unwrap())
-                    {
-                        Ok(()) => "已保存".into(),
-                        Err(e) => e.to_string(),
-                    }
+            {
+                self.note = match std::fs::write(path, serde_json::to_vec_pretty(self).unwrap()) {
+                    Ok(()) => "已保存".into(),
+                    Err(e) => e.to_string(),
                 }
             }
         });
@@ -992,6 +988,7 @@ impl Pane {
             ui.colored_label(TEAL, format!("RX  {} B", self.counts[0]));
             ui.colored_label(BLUE, format!("TX  {} B", self.counts[1]));
             self.trigger_button(ui);
+            self.recording_menu(ui);
             if ui.button("清空记录").clicked() {
                 self.clear_data();
                 self.assistant.parser = Default::default();
@@ -1011,14 +1008,13 @@ impl Pane {
                         if let Some(path) = rfd::FileDialog::new()
                             .set_file_name(format!("{}.{}", self.d.cfg.name, f.1))
                             .save_file()
-                        {
-                            if let Err(e) = save(
+                            && let Err(e) = save(
                                 &path,
                                 i,
                                 self.rows.iter().filter(|p| !self.assistant.only_rx || p.rx),
-                            ) {
-                                self.error = e.to_string()
-                            }
+                            )
+                        {
+                            self.error = e.to_string()
                         }
                         ui.close_menu()
                     }
@@ -1250,11 +1246,7 @@ mod tests {
         assert_eq!(d.protocol.mode, 3);
         let mut pane = Pane::new(1, d);
         let (tx, _rx) = mpsc::sync_channel(1);
-        pane.worker = Some(Session {
-            input: mpsc::channel().1,
-            send: tx,
-            opened: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
-        });
+        pane.worker = Some(Session::mock(tx));
         pane.running = true;
         pane.assistant.repeat = Some((Instant::now(), vec![42]));
         pane.push(Packet::new("test", true, b"1,2,3\n".to_vec()), "");
@@ -1339,11 +1331,7 @@ mod tests {
         let mut p = Pane::new(1, Draft::new(demo_source()));
         let (tx, commands) = mpsc::sync_channel(1);
         p.running = true;
-        p.worker = Some(Session {
-            input: mpsc::channel().1,
-            send: tx,
-            opened: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
-        });
+        p.worker = Some(Session::mock(tx));
         p.assistant.repeat = Some((Instant::now(), vec![42]));
         p.periodic();
         p.periodic();

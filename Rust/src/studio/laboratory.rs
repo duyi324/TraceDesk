@@ -174,22 +174,21 @@ impl Lab {
                 test.written(now, &p.data)
             }
         }
-        if let Some(file) = &mut self.transfer {
-            if !p.rx {
-                file.written(now, &p.data);
-                self.sent = file.ack;
-                if file.ack == file.size {
-                    self.note = format!("文件已写入，共 {} 字节", file.size);
-                    self.transfer = None;
-                }
+        if let Some(file) = &mut self.transfer
+            && !p.rx
+        {
+            file.written(now, &p.data);
+            self.sent = file.ack;
+            if file.ack == file.size {
+                self.note = format!("文件已写入，共 {} 字节", file.size);
+                self.transfer = None;
             }
         }
-        if p.rx != self.offline {
-            if let Some(dev) = &mut self.device {
-                if let Err(e) = dev.feed(now, &p.data) {
-                    self.fail(e)
-                }
-            }
+        if p.rx != self.offline
+            && let Some(dev) = &mut self.device
+            && let Err(e) = dev.feed(now, &p.data)
+        {
+            self.fail(e)
         }
     }
     fn next(&mut self) -> Result<Option<(bool, Vec<u8>)>> {
@@ -208,15 +207,15 @@ impl Lab {
             }
             return Ok(Some((self.offline, bytes)));
         }
-        if let Some(t) = &mut self.test {
-            if let Some(bytes) = t.poll(now)? {
-                return Ok(Some((false, bytes)));
-            }
+        if let Some(t) = &mut self.test
+            && let Some(bytes) = t.poll(now)?
+        {
+            return Ok(Some((false, bytes)));
         }
-        if let Some(f) = &mut self.transfer {
-            if let Some(bytes) = f.poll(now)? {
-                return Ok(Some((false, bytes)));
-            }
+        if let Some(f) = &mut self.transfer
+            && let Some(bytes) = f.poll(now)?
+        {
+            return Ok(Some((false, bytes)));
         }
         Ok(None)
     }
@@ -269,6 +268,47 @@ impl Pane {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn two_serial_assistants_exchange_framed_data_through_command_queues() {
+        let port = |id| {
+            let mut pane = Pane::new(id, Draft::new(demo_source()));
+            pane.d.cfg.mode = 0;
+            pane.running = true;
+            let (tx, rx) = mpsc::sync_channel(16);
+            pane.worker = Some(Session::mock(tx));
+            (pane, rx)
+        };
+        let (mut host, requests) = port(1);
+        let (mut device, replies) = port(2);
+        for rule in &mut device.lab.suite.rules {
+            rule.delay_ms = 0;
+        }
+        for step in &mut host.lab.suite.steps {
+            step.wait_ms = 0;
+        }
+        device.lab.enable().unwrap();
+        host.lab.begin("virtual peer", None).unwrap();
+        let deliver = |from: &mut Pane, to: &mut Pane, data: Vec<u8>| {
+            from.push(Packet::new("endpoint", false, data.clone()), "");
+            for chunk in data.chunks(2) {
+                to.push(Packet::new("endpoint", true, chunk.to_vec()), "")
+            }
+        };
+        for _ in 0..3 {
+            host.poll_lab("");
+            let data = requests.try_recv().unwrap();
+            deliver(&mut host, &mut device, data);
+            device.poll_lab("");
+            let data = replies.try_recv().unwrap();
+            deliver(&mut device, &mut host, data);
+        }
+        assert_eq!(device.lab.device.as_ref().unwrap().hits, 3);
+        assert!(host.lab.test.as_ref().unwrap().report.success());
+        assert_eq!(device.counts, [host.counts[1], host.counts[0]]);
+        host.stop();
+        device.stop();
+        assert!(requests.try_recv().is_err() && replies.try_recv().is_err());
+    }
     #[test]
     fn loopback_feeds_regular_pane_and_stops() {
         let mut pane = Pane::new(1, Draft::new(demo_source()));

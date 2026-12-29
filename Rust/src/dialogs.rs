@@ -269,10 +269,37 @@ impl Dialogs {
 mod tests {
     use super::*;
     #[test]
+    fn virtual_rows_track_eviction_and_column_changes() {
+        let mut rows = std::collections::VecDeque::new();
+        let mut ids = std::collections::VecDeque::new();
+        let mut index = LineIndex::default();
+        for id in 1..2000 {
+            let mut p = Packet::new("trace", id % 2 == 0, vec![0; 17]);
+            p.id = id;
+            rows.push_back(p);
+            ids.push_back(id);
+            if rows.len() > 101 {
+                rows.pop_front();
+                ids.pop_front();
+            }
+            index.update(&rows, &ids, ids[0], 1, 8);
+            let count = ids.iter().filter(|n| *n % 2 == 0).count();
+            assert_eq!(index.ranges.len(), count);
+            if count > 0 {
+                assert_eq!(index.end - index.ranges[0].0, count * 3)
+            }
+        }
+        index.update(&rows, &ids, ids[0], 1, 32);
+        assert_eq!(index.end, 50);
+        index.update(&rows, &Default::default(), ids[0], 1, 32);
+        assert!(index.ranges.is_empty());
+    }
+    #[test]
     fn settings_roundtrip() {
         let path =
             std::env::temp_dir().join(format!("TraceDesk-{}-prefs-test.json", std::process::id()));
         let spec = LayoutSpec {
+            refresh_ms: 50,
             mode: 2,
             font: 2,
             cols: 13,
@@ -294,6 +321,7 @@ mod tests {
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq)]
 #[serde(default)]
 pub struct LayoutSpec {
+    pub refresh_ms: u64,
     mode: usize,
     cols: usize,
     lower: bool,
@@ -305,6 +333,7 @@ pub struct LayoutSpec {
 impl Default for LayoutSpec {
     fn default() -> Self {
         Self {
+            refresh_ms: 33,
             mode: 0,
             cols: 0,
             lower: false,
@@ -333,6 +362,7 @@ impl LayoutSpec {
         s.mode = s.mode.min(3);
         s.size = s.size.clamp(11, 21);
         s.gap = s.gap.clamp(6, 16);
+        s.refresh_ms = s.refresh_ms.clamp(10, 500);
         s
     }
     fn load() -> Self {
@@ -442,6 +472,11 @@ impl Dialogs {
                 ui.add_space(15.);
                 ui.checkbox(&mut s.stripes, "交替行底色");
             });
+            ui.horizontal(|ui| {
+                ui.label("监控刷新间隔");
+                ui.add(Slider::new(&mut s.refresh_ms, 10..=500).suffix(" ms"));
+                ui.weak("不改变采集和写盘速率");
+            });
             let (a, _) = ui.allocate_exact_size(vec2(462., 53.), Sense::hover());
             fill(ui, a, 9, NAV);
             mono(
@@ -495,7 +530,50 @@ impl Dialogs {
         }
     }
 }
+#[derive(Default)]
+pub struct LineIndex {
+    ranges: std::collections::VecDeque<(usize, u64)>,
+    width: usize,
+    last: u64,
+    end: usize,
+}
+impl LineIndex {
+    fn update(
+        &mut self,
+        rows: &std::collections::VecDeque<Packet>,
+        shown: &std::collections::VecDeque<u64>,
+        base: u64,
+        dir: usize,
+        width: usize,
+    ) {
+        if width != self.width || shown.back().is_none_or(|&last| last < self.last) {
+            self.ranges.clear();
+            self.last = 0;
+            self.end = 0;
+            self.width = width;
+        }
+        let Some(&front) = shown.front() else { return };
+        while self.ranges.front().is_some_and(|&(_, id)| id < front) {
+            self.ranges.pop_front();
+        }
+        let first = shown.partition_point(|&id| id <= self.last);
+        for &id in shown.range(first..) {
+            self.last = id;
+            let p = &rows[(id - base) as usize];
+            if dir != 0 && (dir == 1) != p.rx {
+                continue;
+            }
+            self.ranges.push_back((self.end, id));
+            self.end += if width == 0 {
+                1
+            } else {
+                p.data.len().div_ceil(width).max(1)
+            };
+        }
+    }
+}
 pub struct Lane<'a> {
+    pub indexes: &'a mut [LineIndex; 3],
     pub rows: &'a std::collections::VecDeque<Packet>,
     pub shown: &'a std::collections::VecDeque<u64>,
     pub base: u64,
@@ -518,21 +596,17 @@ impl Lane<'_> {
         };
         let cols = self.layout.columns(self.split);
         let mode = self.layout.mode;
-        let mut ranges = Vec::with_capacity(self.shown.len());
-        let mut lines = 0;
-        for id in self.shown {
-            let p = &self.rows[(*id - self.base) as usize];
-            if dir != 0 && (dir == 1) != p.rx {
-                continue;
-            }
-            let n = if mode == 0 {
-                p.data.len().div_ceil(cols).max(1)
-            } else {
-                1
-            };
-            ranges.push((lines, p));
-            lines += n;
-        }
+        let index = &mut self.indexes[dir];
+        index.update(
+            self.rows,
+            self.shown,
+            self.base,
+            dir,
+            if mode == 0 { cols } else { 0 },
+        );
+        let ranges = &index.ranges;
+        let first_line = ranges.front().map_or(index.end, |p| p.0);
+        let lines = index.end - first_line;
         let body = if self.split {
             fill(ui, r(x, y, w, 24.), 0, bg);
             text(
@@ -605,9 +679,11 @@ impl Lane<'_> {
         scroll.show_rows(&mut inner, line_h, lines, |u, range| {
             u.set_min_width(full);
             for i in range {
-                let idx = ranges.partition_point(|(start, _)| *start <= i) - 1;
-                let (start, p) = ranges[idx];
-                let offset = (i - start) * cols;
+                let line = first_line + i;
+                let idx = ranges.partition_point(|(start, _)| *start <= line) - 1;
+                let (start, id) = ranges[idx];
+                let p = &self.rows[(id - self.base) as usize];
+                let offset = (line - start) * cols;
                 let tint = if p.rx { TEAL } else { BLUE };
                 let (row, response) = u.allocate_exact_size(vec2(full, line_h), Sense::click());
                 if response.clicked() {
@@ -666,7 +742,10 @@ impl Lane<'_> {
                         u,
                         origin + prefix - 114.,
                         yy,
-                        crate::studio::compare::elapsed(ranges[idx - 1].1, p),
+                        crate::studio::compare::elapsed(
+                            &self.rows[(ranges[idx - 1].1 - self.base) as usize],
+                            p,
+                        ),
                         12.,
                         DIM,
                     );
@@ -691,14 +770,29 @@ impl Lane<'_> {
                         fill(u, r(ax - 9., row.top() + 3., 1., line_h - 6.), 0, LINE);
                         mono(u, ax, yy, ascii(data), fs, tint);
                     }
-                    1 | 2 => {
-                        let val = if mode == 1 {
-                            ascii(&p.data)
-                        } else {
-                            String::from_utf8_lossy(&p.data)
-                                .replace('\r', "\\r")
-                                .replace('\n', "\\n")
-                        };
+                    1 => {
+                        let advance = step / 3.;
+                        let visible = u.clip_rect();
+                        let first =
+                            (((visible.left() - sx) / advance).max(0.) as usize).min(p.data.len());
+                        let last = (((visible.right() - sx) / advance).ceil().max(0.) as usize)
+                            .min(p.data.len());
+                        u.set_min_width(p.data.len() as f32 * advance + prefix + 18.);
+                        if first < last {
+                            mono(
+                                u,
+                                sx + first as f32 * advance,
+                                yy,
+                                ascii(&p.data[first..last]),
+                                fs,
+                                TEXT,
+                            );
+                        }
+                    }
+                    2 => {
+                        let val = String::from_utf8_lossy(&p.data)
+                            .replace('\r', "\\r")
+                            .replace('\n', "\\n");
                         let bounds = u.painter().text(
                             pos2(sx, yy),
                             Align2::LEFT_CENTER,

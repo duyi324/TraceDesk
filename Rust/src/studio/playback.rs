@@ -54,10 +54,13 @@ impl Pane {
         self.selected = None;
         self.rows.clear();
         self.shown.clear();
+        self.line_indexes = Default::default();
         self.counts = [0; 2];
+        self.traffic.clear();
         self.total = 0;
         self.bytes = 0;
         self.lost = 0;
+        self.display_dropped = 0;
         self.rates.clear();
         self.trigger.clear();
         self.replay.drag = None;
@@ -238,7 +241,7 @@ impl Trigger {
             4 => {
                 prev.is_some_and(|a| (p.time - a.time).num_milliseconds() >= self.threshold as i64)
             }
-            _ => p.lost > 0,
+            _ => p.lost > 0 || p.skipped > 0,
         }
     }
 }
@@ -300,14 +303,13 @@ impl Pane {
         {
             t.open = true;
         }
-        if let Some(last) = &t.last {
-            if ui
+        if let Some(last) = &t.last
+            && ui
                 .link(RichText::new(format!("命中 #{}", last.id)).color(c(0x995400)))
                 .on_hover_text("打开最近命中的原始报文")
                 .clicked()
-            {
-                self.inspect = Some(last.clone());
-            }
+        {
+            self.inspect = Some(last.clone());
         }
     }
     pub(super) fn trigger_dialog(&mut self, ctx: &Context) {
@@ -375,10 +377,10 @@ impl Pane {
                 });
                 if t.action == 2 {
                     ui.weak("保存命中报文及之前最多 99 条原始报文为 JSONL。");
-                    if ui.button("选择快照目录…").clicked() {
-                        if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                            t.folder = Some(dir)
-                        }
+                    if ui.button("选择快照目录…").clicked()
+                        && let Some(dir) = rfd::FileDialog::new().pick_folder()
+                    {
+                        t.folder = Some(dir)
                     }
                     if let Some(dir) = &t.folder {
                         ui.label(dir.display().to_string());

@@ -1,6 +1,4 @@
 use super::*;
-use std::fs::{File, OpenOptions};
-use std::io::{BufWriter, Write};
 
 pub(super) const VISUALS: usize = 13;
 pub(super) const VIEWS: [&str; 16] = [
@@ -154,11 +152,12 @@ impl Draft {
         }
         if self.modules.iter().any(|i| *i >= VISUALS) {
             ui.horizontal(|ui| {
-                if ui.button("输出文件夹").clicked() {
-                    if let Some(path) = rfd::FileDialog::new().pick_folder() {
-                        self.folder = Some(path)
-                    }
+                if ui.button("输出文件夹").clicked()
+                    && let Some(path) = rfd::FileDialog::new().pick_folder()
+                {
+                    self.folder = Some(path)
                 }
+                ui.menu_button("分卷与磁盘…", |ui| policy_ui(ui, &mut self.policy));
                 ui.add(
                     Label::new(
                         self.folder
@@ -194,112 +193,184 @@ impl Draft {
                 && (!self.modules.iter().any(|v| *v >= VISUALS) || self.folder.is_some()))
     }
 }
-pub(super) struct Recorder {
-    tx: Option<mpsc::SyncSender<Packet>>,
-    join: Option<std::thread::JoinHandle<anyhow::Result<()>>>,
+pub(super) use crate::recording::Recorder;
+fn policy_ui(ui: &mut Ui, p: &mut crate::recording::Policy) {
+    ui.set_min_width(325.);
+
+    ui.strong("任一条件达到时，切换到新分卷");
+    Grid::new("record-limits")
+        .num_columns(2)
+        .spacing(vec2(18., 6.))
+        .show(ui, |ui| {
+            ui.label("每卷容量");
+            ui.add(
+                DragValue::new(&mut p.part_mib)
+                    .range(1..=16384)
+                    .suffix(" MiB"),
+            );
+            ui.end_row();
+            ui.label("分卷时长");
+            ui.add(
+                DragValue::new(&mut p.part_minutes)
+                    .range(0..=10080)
+                    .suffix(" 分钟"),
+            );
+            ui.end_row();
+            ui.label("分卷条数");
+            ui.add(
+                DragValue::new(&mut p.part_rows)
+                    .range(0..=100000000)
+                    .speed(100.),
+            );
+            ui.end_row();
+            ui.label("本次录制容量上限");
+            ui.add(
+                DragValue::new(&mut p.budget_mib)
+                    .range(0..=16777216)
+                    .suffix(" MiB"),
+            );
+            ui.end_row();
+            ui.label("磁盘至少预留");
+            ui.add(
+                DragValue::new(&mut p.reserve_mib)
+                    .range(0..=16777216)
+                    .suffix(" MiB"),
+            );
+            ui.end_row();
+            ui.label("刷新写入缓冲");
+            ui.add(
+                DragValue::new(&mut p.flush_ms)
+                    .range(100..=60000)
+                    .suffix(" ms"),
+            );
+            ui.end_row();
+        });
+    ui.checkbox(&mut p.durable, "每次刷新同步到磁盘（较慢）");
+    ui.weak("0 关闭该限制。各格式合计，不含索引文件。");
+    ui.weak("达到容量上限或预留空间时停止，不删除历史。");
+    if ui.button("恢复默认").clicked() {
+        *p = Default::default();
+    }
 }
 impl Recorder {
-    pub fn create(d: &Draft, id: u64) -> anyhow::Result<Option<Self>> {
+    pub(super) fn create(d: &Draft, id: u64) -> anyhow::Result<Option<Self>> {
         if d.cfg.mode == 5 || !d.modules.iter().any(|i| *i >= VISUALS) {
             return Ok(None);
         }
-        let path = d
+        let dir = d
             .folder
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("需要输出目录"))?;
-        let prefix = format!(
-            "TraceDesk-{}-{}",
-            chrono::Local::now().format("%Y%m%d-%H%M%S-%f"),
-            id
-        );
-        let mut files = Vec::<(usize, BufWriter<File>)>::new();
-        for &k in d.modules.iter().filter(|v| **v >= VISUALS) {
-            let ext = ["jsonl", "txt", "bin"][k - VISUALS];
-            let file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(path.join(format!("{prefix}.{ext}")))?;
-            files.push((k, BufWriter::new(file)));
-        }
-        let path = path.clone();
-        let (tx, rx) = mpsc::sync_channel::<Packet>(256);
-        let join = std::thread::spawn(move || {
-            let mut last = Instant::now();
-            let (mut count, mut bytes, mut part) = (0, 0, 1);
-            loop {
-                match rx.recv_timeout(Duration::from_millis(500)) {
-                    Ok(p) => {
-                        for (k, file) in &mut files {
-                            match *k {
-                                VISUALS => {
-                                    if count >= MAX || bytes + p.data.len() > 32 * 1024 * 1024 {
-                                        file.flush()?;
-                                        part += 1;
-                                        count = 0;
-                                        bytes = 0;
-                                        *file = BufWriter::new(
-                                            OpenOptions::new().write(true).create_new(true).open(
-                                                path.join(format!("{prefix}-{part:04}.jsonl")),
-                                            )?,
-                                        );
-                                    }
-                                    count += 1;
-                                    bytes += p.data.len();
-                                    crate::capture::write_json(file, &p)?;
-                                }
-                                14 => writeln!(
-                                    file,
-                                    "{}  {}  {}  {}",
-                                    p.time.to_rfc3339(),
-                                    dir(&p),
-                                    hex(&p.data),
-                                    ascii(&p.data)
-                                )?,
-                                _ => file.write_all(&p.data)?,
-                            }
-                        }
-                    }
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                    Err(_) => {}
-                }
-                if last.elapsed().as_millis() >= 500 {
-                    for (_, f) in &mut files {
-                        f.flush()?
-                    }
-                    last = Instant::now()
-                }
-            }
-            for (_, f) in &mut files {
-                f.flush()?
-            }
-            Ok(())
-        });
-        Ok(Some(Self {
-            tx: Some(tx),
-            join: Some(join),
-        }))
-    }
-    pub fn send(&self, p: &Packet) -> bool {
-        self.tx.as_ref().unwrap().try_send(p.clone()).is_ok()
-    }
-    pub fn done(&self) -> bool {
-        self.join.as_ref().is_some_and(|j| j.is_finished())
-    }
-    pub fn finish(&mut self) -> anyhow::Result<()> {
-        self.tx.take();
-        if let Some(j) = self.join.take() {
-            return j.join().map_err(|_| anyhow::anyhow!("录制线程退出"))?;
-        }
-        Ok(())
-    }
-}
-impl Drop for Recorder {
-    fn drop(&mut self) {
-        let _ = self.finish();
+        let enabled = std::array::from_fn(|i| d.modules.contains(&(VISUALS + i)));
+        Self::start(dir, id, enabled, d.policy.clone()).map(Some)
     }
 }
 fn dir(p: &Packet) -> &'static str {
     if p.rx { "RX" } else { "TX" }
+}
+impl Pane {
+    fn start_writing(&mut self) -> anyhow::Result<()> {
+        let path = self
+            .d
+            .folder
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("请选择录制目录"))?;
+        let recorder = Recorder::start(path, self.id, self.formats, self.d.policy.clone())?;
+        if let Some(w) = &self.worker {
+            w.change_recording(Some(recorder.input()))?;
+        } else if !self.lab.offline {
+            anyhow::bail!("采集源尚未启动")
+        }
+        self.record_stats = Some(recorder.stats.clone());
+        self.recorder = Some(recorder);
+        self.error.clear();
+        Ok(())
+    }
+    pub(super) fn finish_writing(&mut self) {
+        if let Some(mut rec) = self.recorder.take() {
+            if let Some(w) = &self.worker {
+                let _ = w.change_recording(None);
+            }
+            if let Err(e) = rec.finish() {
+                self.error = format!("录制结束    {e:#}")
+            }
+        }
+    }
+    pub(super) fn recording_menu(&mut self, ui: &mut Ui) {
+        if self.record.is_some()
+            || self.d.cfg.mode == 5
+            || (!self.running && self.record_stats.is_none())
+        {
+            return;
+        }
+        let recording = self.recorder.is_some();
+        let [saved, bytes, part, missed, failed] =
+            self.record_stats.as_ref().map_or([0; 5], |s| s.snapshot());
+        let label = if recording {
+            format!("● 录制 {saved}")
+        } else if saved > 0 {
+            format!("已录制 {saved}")
+        } else {
+            "录制".into()
+        };
+        ui.menu_button(
+            RichText::new(label).color(if recording { RED } else { TEXT }),
+            |ui| {
+                ui.set_min_width(338.);
+                if self.record_stats.is_some() {
+                    ui.strong(format!(
+                        "第 {part} 卷    {saved} 条    {:.2} MiB",
+                        bytes as f64 / 1048576.
+                    ));
+                    if missed != 0 {
+                        ui.colored_label(RED, format!("未录制 {missed} 条"));
+                    }
+                    if failed != 0 {
+                        ui.colored_label(RED, format!("{failed} 卷需要重新建立索引"));
+                    }
+                }
+                if let Some(path) = &self.d.folder {
+                    ui.add(Label::new(path.display().to_string()).wrap());
+                }
+                if recording {
+                    if ui.button("结束录制，继续监控").clicked() {
+                        self.finish_writing();
+                        self.d.modules.retain(|i| *i < VISUALS);
+                        ui.close_menu();
+                    }
+                } else if self.running {
+                    ui.horizontal(|ui| {
+                        for (i, label) in ["JSONL", "TXT", "BIN"].iter().enumerate() {
+                            ui.checkbox(&mut self.formats[i], *label);
+                        }
+                    });
+                    policy_ui(ui, &mut self.d.policy);
+                    ui.separator();
+                    if ui
+                        .add_enabled(
+                            self.formats.contains(&true),
+                            Button::new(RichText::new("选择目录并开始录制…").color(BLUE)),
+                        )
+                        .clicked()
+                    {
+                        if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                            self.d.folder = Some(folder);
+                            if let Err(e) = self.start_writing() {
+                                self.error = format!("{e:#}")
+                            }
+                        }
+                        ui.close_menu();
+                    }
+                }
+            },
+        );
+        if missed > 0 {
+            ui.colored_label(RED, format!("录制遗漏 {missed}"));
+        }
+        if failed > 0 {
+            ui.colored_label(RED, "需重建索引");
+        }
+    }
 }
 pub(super) use crate::capture::checksum;
 pub(super) fn modbus(d: &[u8]) -> String {
@@ -645,17 +716,18 @@ mod tests {
         d.folder = Some(path.clone());
         d.modules = vec![0, 13, 14, 15];
         let mut w = Recorder::create(&d, 1).unwrap().unwrap();
-        assert!(w.send(&packet(1, false, b"hello")));
+        assert!(w.input().send(&packet(1, false, b"hello")));
         w.finish().unwrap();
         let files = std::fs::read_dir(&path)
             .unwrap()
             .map(|e| e.unwrap().path())
             .collect::<Vec<_>>();
-        assert_eq!(files.len(), 3);
+        assert_eq!(files.len(), 4);
         for f in files {
             match f.extension().unwrap().to_str().unwrap() {
                 "jsonl" => assert_eq!(load(&f).unwrap()[0].data, b"hello"),
                 "bin" => assert_eq!(std::fs::read(&f).unwrap(), b"hello"),
+                "tdx" => assert!(f.metadata().unwrap().len() > 16),
                 _ => assert!(std::fs::read_to_string(&f).unwrap().contains("TX")),
             }
             std::fs::remove_file(f).unwrap();

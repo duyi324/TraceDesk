@@ -35,12 +35,12 @@ fn cuts(ui: &mut Ui, a: Rect, count: usize, horizontal: bool, v: &mut Vec<f32>) 
             )
             .on_hover_cursor(cursor);
         let active = grab.hovered() || grab.dragged();
-        if grab.dragged() {
-            if let Some(p) = grab.interact_pointer_pos() {
-                let n = if horizontal { p.x } else { p.y };
-                v[i] = ((n - start) / len.max(1.)).clamp(lo, (v[i + 1] - sep).max(lo));
-                ui.ctx().request_repaint();
-            }
+        if grab.dragged()
+            && let Some(p) = grab.interact_pointer_pos()
+        {
+            let n = if horizontal { p.x } else { p.y };
+            v[i] = ((n - start) / len.max(1.)).clamp(lo, (v[i + 1] - sep).max(lo));
+            ui.ctx().request_repaint();
         }
         if grab.double_clicked() {
             v[i] = (v[i - 1] + v[i + 1]) * 0.5;

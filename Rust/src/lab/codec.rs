@@ -46,7 +46,7 @@ impl Expression {
                         }
                     }
                     ensure!(
-                        !raw.is_empty() && raw.len() % 2 == 0,
+                        !raw.is_empty() && raw.len().is_multiple_of(2),
                         "HEX 须为完整的字节对"
                     );
                     for pair in raw.as_bytes().chunks_exact(2) {

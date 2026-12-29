@@ -18,6 +18,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serialport",
+ "tempfile",
  "windows-sys 0.59.0",
  "winreg",
 ]

@@ -1,10 +1,12 @@
 #![windows_subsystem = "windows"]
+mod archive;
 mod capture;
 mod dialogs;
 mod inventory;
 mod lab;
 mod net;
 mod pairs;
+mod recording;
 mod studio;
 mod style;
 use eframe::egui::*;

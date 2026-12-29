@@ -176,6 +176,7 @@ impl Frames {
             len: data.len() as u32,
             data,
             lost: 0,
+            skipped: 0,
         };
         self.bytes += p.data.len();
         if p.matches(d.dir, q) && d.rule.accepts(parsed, &p) {
@@ -193,7 +194,7 @@ impl Frames {
     fn feed(&mut self, p: &Packet, d: &Draft, parsed: &Parsed, q: &str) {
         let i = (!p.rx) as usize;
         let rule = &d.rule;
-        if p.lost > 0 {
+        if p.lost > 0 || p.skipped > 0 {
             self.break_stream();
         }
         if self.last_source[i] != p.source {
@@ -448,6 +449,7 @@ impl Pane {
         });
         if apply {
             self.d.rule = self.edit_rule.take().unwrap();
+            self.line_indexes = Default::default();
             self.parsed = self.d.rule.parse().unwrap();
             self.frames = Default::default();
             self.stream = Default::default();

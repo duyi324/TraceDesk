@@ -84,41 +84,39 @@ impl Lab {
     fn imports(&mut self, ui: &mut Ui) -> Result<()> {
         let json = || FileDialog::new().add_filter("测试方案 JSON", &["json"]);
         ui.add_enabled_ui(!self.busy(), |ui| -> Result<()> {
-            if ui.button("打开方案").clicked() {
-                if let Some(path) = json().pick_file() {
-                    self.load(lab::load_suite(&path)?)
-                }
+            if ui.button("打开方案").clicked()
+                && let Some(path) = json().pick_file()
+            {
+                self.load(lab::load_suite(&path)?)
             }
             if ui
                 .button("导入指令")
                 .on_hover_text("以 CSV 或 Excel 的第一张表替换当前指令，保留应答规则")
                 .clicked()
-            {
-                if let Some(path) = FileDialog::new()
+                && let Some(path) = FileDialog::new()
                     .add_filter("CSV / Excel", &["csv", "xlsx", "xls"])
                     .pick_file()
-                {
-                    let mut suite = self.suite.clone();
-                    suite.steps = lab::import_table(&path)?;
-                    self.load(suite);
-                }
+            {
+                let mut suite = self.suite.clone();
+                suite.steps = lab::import_table(&path)?;
+                self.load(suite);
             }
             Ok(())
         })
         .inner?;
-        if ui.button("保存方案").clicked() {
-            if let Some(path) = json().set_file_name("device.suite.json").save_file() {
-                lab::save_suite(&path, &self.suite)?;
-                self.note = "方案已保存".into();
-                self.error.clear();
-            }
+        if ui.button("保存方案").clicked()
+            && let Some(path) = json().set_file_name("device.suite.json").save_file()
+        {
+            lab::save_suite(&path, &self.suite)?;
+            self.note = "方案已保存".into();
+            self.error.clear();
         }
-        if ui.button("导出指令 CSV").clicked() {
-            if let Some(path) = FileDialog::new().set_file_name("commands.csv").save_file() {
-                lab::export_table(&path, &self.suite.steps)?;
-                self.note = "已导出，可用作 Excel 导入模板".into();
-                self.error.clear();
-            }
+        if ui.button("导出指令 CSV").clicked()
+            && let Some(path) = FileDialog::new().set_file_name("commands.csv").save_file()
+        {
+            lab::export_table(&path, &self.suite.steps)?;
+            self.note = "已导出，可用作 Excel 导入模板".into();
+            self.error.clear();
         }
         Ok(())
     }
@@ -510,15 +508,14 @@ impl Lab {
                     resp.on_hover_text(format!("{}\n期望  {}\n说明  {}", line, t.expected, t.note));
                 }
             });
-        if let Some(ext) = export {
-            if let Some(path) = FileDialog::new()
+        if let Some(ext) = export
+            && let Some(path) = FileDialog::new()
                 .set_file_name(format!("TraceDesk-report.{ext}"))
                 .save_file()
-            {
-                lab::save_report(&path, report, true)?;
-                self.note = format!("报告已保存   {}", path.display());
-                self.error.clear();
-            }
+        {
+            lab::save_report(&path, report, true)?;
+            self.note = format!("报告已保存   {}", path.display());
+            self.error.clear();
         }
         Ok(())
     }
@@ -531,12 +528,11 @@ impl Lab {
         if ui
             .add_enabled(!self.busy(), Button::new("选择文件…"))
             .clicked()
+            && let Some(path) = FileDialog::new().pick_file()
         {
-            if let Some(path) = FileDialog::new().pick_file() {
-                self.size = std::fs::metadata(&path)?.len();
-                self.file = Some(path);
-                self.sent = 0;
-            }
+            self.size = std::fs::metadata(&path)?.len();
+            self.file = Some(path);
+            self.sent = 0;
         }
         if let Some(path) = &self.file {
             ui.label(path.display().to_string());

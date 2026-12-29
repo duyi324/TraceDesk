@@ -5,6 +5,7 @@ mod analysis;
 pub(crate) mod compare;
 mod decoder;
 mod diagnostics;
+mod history;
 mod laboratory;
 mod layout;
 mod navigation;
@@ -202,12 +203,13 @@ impl Tree {
                 }
                 if !q.is_empty() {
                     if !format!(
-                        "{} {} {} {} {} {}",
+                        "{} {} {} {} {} {} {}",
                         n.title(),
                         n.id,
                         n.name,
                         n.hw,
-                        format!("{} {}", n.manufacturer, n.peer),
+                        n.manufacturer,
+                        n.peer,
                         n.channel
                     )
                     .to_uppercase()
@@ -321,7 +323,7 @@ impl Tree {
                     }
                 }
                 fill(ui, rect, 4, bg);
-                if selected && !self.recent.get(&n.id).is_some_and(|v| !v.1) {
+                if selected && self.recent.get(&n.id).is_none_or(|v| v.1) {
                     fill(ui, r(x, rect.top() + 4., 3., h - 8.), 1, BLUE)
                 }
                 if branch {
@@ -346,7 +348,7 @@ impl Tree {
                     ui.painter().circle_filled(
                         pos2(left + 12., y),
                         3.,
-                        if !n.channel.is_empty() && !self.recent.get(&n.id).is_some_and(|v| !v.1) {
+                        if !n.channel.is_empty() && self.recent.get(&n.id).is_none_or(|v| v.1) {
                             TEAL
                         } else {
                             mix(bg, fg, 0.45)
@@ -391,7 +393,7 @@ impl Tree {
                     if let Some(pos) = res.interact_pointer_pos() {
                         let now = ui.input(|i| i.time);
                         let key = id.with(self.filter);
-                        if !self.recent.get(&n.id).is_some_and(|v| !v.1) {
+                        if self.recent.get(&n.id).is_none_or(|v| v.1) {
                             let double = prior.is_some_and(|(prev, t, point)| {
                                 prev == key && now - t <= 0.35 && point.distance(pos) <= 6.
                             });
@@ -542,6 +544,8 @@ impl Tree {
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Draft {
     #[serde(default)]
+    policy: crate::recording::Policy,
+    #[serde(default)]
     decoder: decoder::Decoder,
     #[serde(default)]
     rule: analysis::Rule,
@@ -571,6 +575,7 @@ impl Draft {
             2
         };
         let mut d = Self {
+            policy: Default::default(),
             decoder: Default::default(),
             rule: Default::default(),
             protocol: serial::Protocol::raw(),
@@ -612,14 +617,13 @@ impl Draft {
             })
     }
     fn configure(&mut self, ctx: &Context, tree: &Tree) -> (bool, bool) {
-        if let Some(n) = tree.live(&self.n.id) {
-            if n.channel != self.n.channel
+        if let Some(n) = tree.live(&self.n.id)
+            && (n.channel != self.n.channel
                 || n.port != self.n.port
                 || n.stack != self.n.stack
-                || n.mapping != self.n.mapping
-            {
-                self.n = n.clone();
-            }
+                || n.mapping != self.n.mapping)
+        {
+            self.n = n.clone();
         }
         let (mut cancel, mut start) = (false, false);
         let m = dialog("config").show(ctx, |ui| {
@@ -661,8 +665,8 @@ impl Draft {
                                     pick = Some(demo_source())
                                 }
                                 for n in &tree.rows {
-                                    if !tree.removed(&n.id) {
-                                        if ui
+                                    if !tree.removed(&n.id)
+                                        && ui
                                             .selectable_label(
                                                 n.id == self.n.id,
                                                 format!(
@@ -674,9 +678,8 @@ impl Draft {
                                             )
                                             .on_hover_text(&n.id)
                                             .clicked()
-                                        {
-                                            pick = Some(n.clone())
-                                        }
+                                    {
+                                        pick = Some(n.clone())
                                     }
                                 }
                             });
@@ -782,6 +785,8 @@ impl Draft {
     }
 }
 struct Pane {
+    line_indexes: [crate::dialogs::LineIndex; 3],
+    traffic: Traffic,
     lab: laboratory::Lab,
     trigger: playback::Trigger,
     replay: playback::Replay,
@@ -795,8 +800,11 @@ struct Pane {
     id: u64,
     d: Draft,
     stream: StreamView,
-    recorder: Option<Recorder>,
     worker: Option<Session>,
+    recorder: Option<Recorder>,
+    record_stats: Option<std::sync::Arc<crate::recording::Stats>>,
+    formats: [bool; 3],
+    display_dropped: u64,
     running: bool,
     error: String,
     rows: VecDeque<Packet>,
@@ -820,6 +828,8 @@ struct Pane {
 impl Pane {
     fn new(id: u64, d: Draft) -> Self {
         Self {
+            traffic: Default::default(),
+            line_indexes: Default::default(),
             lab: Default::default(),
             id,
             frames: Default::default(),
@@ -834,6 +844,9 @@ impl Pane {
             assistant: Default::default(),
             stream: Default::default(),
             recorder: None,
+            record_stats: None,
+            formats: [true, false, false],
+            display_dropped: 0,
             worker: None,
             running: false,
             error: String::new(),
@@ -871,7 +884,10 @@ impl Pane {
             return;
         }
         match Recorder::create(&self.d, self.id) {
-            Ok(rec) => self.recorder = rec,
+            Ok(rec) => {
+                self.record_stats = rec.as_ref().map(|r| r.stats.clone());
+                self.recorder = rec;
+            }
             Err(e) => {
                 self.error = format!("创建录制文件失败 {e}");
                 return;
@@ -882,10 +898,17 @@ impl Pane {
         if self.d.cfg.mode == 5 {
             self.d.n = tree.live(&self.d.n.id).unwrap().clone()
         } else {
-            self.worker = Some(Session::start(self.d.cfg.clone()));
+            self.worker = Some(Session::attach(
+                self.d.cfg.clone(),
+                self.d.capture_dir,
+                self.d.capture_q.clone(),
+                self.recorder.as_ref().map(Recorder::input),
+                self.traffic.clone(),
+            ));
         }
     }
     fn stop(&mut self) {
+        self.collect_losses();
         self.waiting = false;
         self.replay.playing = false;
         self.running = false;
@@ -893,11 +916,8 @@ impl Pane {
         self.assistant.halt();
         self.lab.halt();
         self.worker = None;
-        if let Some(mut rec) = self.recorder.take() {
-            if let Err(e) = rec.finish() {
-                self.error = format!("录制失败 {e}")
-            }
-        }
+        self.traffic.pause();
+        self.finish_writing();
     }
     fn sample(&mut self, tree: &Tree) {
         if self.waiting && self.refresh_target(tree) && self.d.valid(tree) {
@@ -917,10 +937,10 @@ impl Pane {
             let prev = self.d.n.net.as_mut().unwrap();
             let secs = next.when.duration_since(prev.when).as_secs_f32().max(0.001);
             let mut rate = [0.; 2];
-            for i in 0..2 {
+            for (i, rate) in rate.iter_mut().enumerate() {
                 let delta = next.bytes[i].saturating_sub(prev.bytes[i]);
                 self.counts[i] += delta;
-                rate[i] = delta as f32 / secs;
+                *rate = delta as f32 / secs;
             }
             self.rates.push_back(rate);
             if self.rates.len() > 180 {
@@ -936,15 +956,20 @@ impl Pane {
         }
         self.total += 1;
         p.id = self.total;
+        if self.worker.is_none() {
+            self.traffic.observe(&p)
+        }
+        if self.lab.offline && self.recorder.as_ref().is_some_and(|r| !r.input().send(&p)) {
+            self.finish_writing();
+        }
+        if self.record.is_some() {
+            self.display_dropped += p.skipped as u64;
+        }
         if self.d.cfg.mode == 0 && self.running {
             self.lab.observe(&p);
         }
         if self.d.cfg.mode == 0 && p.rx {
             self.assistant.parse(&self.d.protocol, &p)
-        }
-        if self.recorder.as_ref().is_some_and(|r| !r.send(&p)) {
-            self.error = "录制队列已满或写入失败，已停止监控".into();
-            self.stop();
         }
         self.lost += p.lost as u64;
         self.counts[(!p.rx) as usize] += p.len as u64;
@@ -962,10 +987,23 @@ impl Pane {
             }
         }
     }
+    fn collect_losses(&mut self) {
+        if let Some(w) = &self.worker {
+            let (dropped, gaps) = w.take_losses();
+            self.display_dropped += dropped;
+            self.lost += gaps;
+            if dropped > 0 && self.d.cfg.mode == 0 {
+                self.assistant.halt();
+                self.lab.halt();
+                self.error = "界面队列有丢帧，串口自动任务已停止".into();
+            }
+        }
+    }
     fn poll(&mut self) {
+        self.collect_losses();
         if self.recorder.as_ref().is_some_and(|r| r.done()) {
-            self.stop();
-            return;
+            self.finish_writing();
+            self.d.modules.retain(|i| *i < views::VISUALS);
         }
         let q = self.d.q.trim().to_ascii_uppercase();
         let begin = Instant::now();
@@ -1080,12 +1118,23 @@ impl Pane {
             if self.d.cfg.mode != 5 {
                 ui.weak(format!("{} 条", self.total));
             }
-            if self.lost != 0 {
-                ui.colored_label(RED, format!("丢帧 {}", self.lost));
+            if let Some(n) = self
+                .worker
+                .as_ref()
+                .map(Session::readers)
+                .filter(|&n| n > 1)
+            {
+                ui.colored_label(TEAL, format!("共享 {n}"))
+                    .on_hover_text("多个监控会话共用同一采集源，显示筛选和录制分别处理");
             }
-            if self.recorder.is_some() {
-                ui.colored_label(RED, "● 录制");
+            if self.lost != 0 || self.display_dropped != 0 {
+                ui.colored_label(
+                    RED,
+                    format!("驱动缺口 {} · 显示丢帧 {}", self.lost, self.display_dropped),
+                )
+                .on_hover_text("显示队列溢出不会中断单独的录制队列");
             }
+            self.recording_menu(ui);
             self.trigger_button(ui);
             if self.record.is_none() && ui.button("清空").clicked() {
                 self.clear_data();
@@ -1202,14 +1251,13 @@ impl Pane {
                         if let Some(path) = rfd::FileDialog::new()
                             .set_file_name(format!("TraceDesk-{}.{}", self.id, f.1))
                             .save_file()
-                        {
-                            if let Err(e) = save(
+                            && let Err(e) = save(
                                 &path,
                                 self.fmt,
                                 shown.iter().map(|x| &rows[(x - base) as usize]),
-                            ) {
-                                self.error = e.to_string()
-                            }
+                            )
+                        {
+                            self.error = e.to_string()
                         }
                     }
                 }
@@ -1217,6 +1265,7 @@ impl Pane {
         });
         ui.separator();
         if changed {
+            self.line_indexes = Default::default();
             self.stream = Default::default()
         }
         if matches!(self.d.view, 6..=9) {
@@ -1225,6 +1274,7 @@ impl Pane {
         }
         if self.d.view == 0 {
             let mut lane = crate::dialogs::Lane {
+                indexes: &mut self.line_indexes,
                 layout,
                 rows,
                 shown,
@@ -1258,6 +1308,7 @@ impl Pane {
             self.d.decoder.controls(ui, false);
         }
         if self.d.view == 3 {
+            let stats = self.traffic.snapshot(self.running.then(chrono::Local::now));
             ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
@@ -1265,13 +1316,14 @@ impl Pane {
                         TEXT,
                         format!(
                             "累计 {} 条    保留 {} 条    筛选后 {} 条",
-                            self.total,
+                            stats.packets.iter().sum::<u64>(),
                             rows.len(),
                             shown.len()
                         ),
                     );
-                    let sum = (self.counts[0] as f64 + self.counts[1] as f64).max(1.);
-                    for (i, v) in self.counts.iter().enumerate() {
+                    let sum = (stats.bytes[0] as f64 + stats.bytes[1] as f64).max(1.);
+                    let rates = stats.rate();
+                    for (i, v) in stats.bytes.iter().enumerate() {
                         let share = *v as f64 / sum;
                         let color = [TEAL, BLUE][i];
                         ui.add_space(5.);
@@ -1303,9 +1355,60 @@ impl Pane {
                             bar.set_width(track.width() * share as f32);
                             fill(ui, bar, 4, color);
                         }
+                        let avg = *v as f64 / stats.packets[i].max(1) as f64;
+                        ui.colored_label(
+                            DIM,
+                            format!(
+                                "{} 条    均长 {avg:.1} B    最长 {} B",
+                                stats.packets[i], stats.max_len[i]
+                            ),
+                        );
+                        ui.colored_label(
+                            TEXT,
+                            format!("最近一秒 {} B/s    峰值 {} B/s", rates[i], stats.peaks[i]),
+                        );
                     }
                     ui.add_space(5.);
-                    ui.colored_label(DIM, "占比按本次会话累计字节计算，不受筛选影响。");
+                    let pairs = stats.delays.iter().sum::<u64>();
+                    if pairs > 0 {
+                        ui.separator();
+                        ui.strong(format!(
+                            "响应间隔    {} 组    平均 {:.2} ms",
+                            pairs,
+                            stats.delay_us as f64 / pairs as f64 / 1000.
+                        ));
+                        for (i, label) in [
+                            "< 1 ms",
+                            "1–5 ms",
+                            "5–20 ms",
+                            "20–100 ms",
+                            "100–500 ms",
+                            "≥ 500 ms",
+                        ]
+                        .iter()
+                        .enumerate()
+                        {
+                            ui.horizontal(|ui| {
+                                ui.add_sized([96., 18.], Label::new(*label));
+                                let w = (ui.available_width() - 86.).max(14.);
+                                let (track, _) =
+                                    ui.allocate_exact_size(vec2(w, 7.), Sense::hover());
+                                fill(ui, track, 3, BG);
+                                let n = stats.delays[i];
+                                if n > 0 {
+                                    let mut bar = track;
+                                    bar.set_width(w * n as f32 / pairs as f32);
+                                    fill(ui, bar, 3, BLUE);
+                                }
+                                ui.label(n.to_string());
+                            });
+                        }
+                        ui.colored_label(DIM, "按同一来源最近一次 TX 到首条 RX 估算。");
+                    }
+                    ui.colored_label(
+                        DIM,
+                        "累计值基于采集筛选后的原始报文，独立于显示筛选与组帧。",
+                    );
                 });
             return;
         }
@@ -1380,6 +1483,7 @@ fn demo_source() -> Node {
     }
 }
 pub struct Studio {
+    history: history::History,
     diagnostics: Option<diagnostics::Diagnostics>,
     timeline: timeline::Timeline,
     logo: TextureHandle,
@@ -1433,6 +1537,7 @@ impl Studio {
             TextureOptions::LINEAR,
         );
         let mut app = Self {
+            history: Default::default(),
             logo,
             desk,
             tree: Tree::default(),
@@ -1533,6 +1638,9 @@ impl Studio {
             if args("--diagnostics") {
                 app.show_diagnostics();
             }
+            if args("--history") {
+                app.history.preview();
+            }
             if args("--lab") {
                 app.panes.clear();
                 app.open_lab();
@@ -1610,8 +1718,10 @@ impl Studio {
                 pane.poll();
                 ctx.request_repaint_after(Duration::from_millis(if pane.lab.busy() {
                     5
+                } else if pane.d.cfg.mode == 0 {
+                    self.desk.layout.refresh_ms.min(33)
                 } else {
-                    36
+                    self.desk.layout.refresh_ms
                 }))
             }
         }
@@ -1685,7 +1795,7 @@ impl Studio {
                     let active: HashSet<String> = self
                         .panes
                         .iter()
-                        .filter(|p| p.running)
+                        .filter(|p| p.running && !p.lab.offline)
                         .map(|p| p.d.n.id.clone())
                         .collect();
                     if let Some(n) = self.tree.panel(ui, &active) {
@@ -1826,6 +1936,7 @@ impl Studio {
             visible
         });
         self.timeline_window(ctx);
+        self.history_window(ctx);
         self.diagnostic_dialog(ctx);
         self.workspace_dialog(ctx);
         if self.desk.pair_dialog(ctx) {

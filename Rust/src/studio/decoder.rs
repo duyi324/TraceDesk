@@ -251,94 +251,6 @@ fn modbus(d: &[u8]) -> Result<Vec<Field>> {
     Ok(fields)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn register_offsets_inside_ipv4_vlan() {
-        let adu = [0, 42, 0, 0, 0, 7, 1, 3, 4, 0, 250, 0, 130];
-        let mut bytes = vec![0; 58];
-        bytes[12..14].copy_from_slice(&[0x81, 0]);
-        bytes[16..18].copy_from_slice(&[8, 0]);
-        bytes[18] = 0x45;
-        bytes[21] = 53;
-        bytes[27] = 6;
-        bytes[50] = 0x50;
-        bytes.extend(adu);
-        bytes.extend([0, 0, 0]);
-        let codec = Decoder {
-            ethernet: true,
-            ..Default::default()
-        };
-        let fields = codec.decode(&bytes).unwrap();
-        assert_eq!(fields[6].value, "250");
-        assert_eq!(fields[6].at, 67);
-        assert_eq!(modbus(&[adu, adu].concat()).unwrap().len(), 16);
-        bytes[24] = 0x20;
-        assert!(codec.decode(&bytes).is_err());
-        assert!(modbus(&adu[..12]).is_err());
-    }
-    #[test]
-    fn can_formats() {
-        let mut fd = [0; 72];
-        fd[..5].copy_from_slice(&[1, 2, 3, 0x80, 64]);
-        assert_eq!(can(&fd).unwrap()[1].value, "64");
-        assert!(can(b"123#1122").is_ok());
-        assert!(can(b"123##1aabbcc").is_ok());
-        assert!(can(b"t12321122\r").is_ok());
-        assert!(can(b"R123456784").is_ok());
-        assert!(can(b"t123400").is_err());
-        assert!(can(b"FFF#11").is_err());
-    }
-    #[test]
-    fn natural_alignment_packed_and_signed() {
-        let s = "typedef struct { uint8_t id; int16_t temp; float value; char name[3]; } Sensor;";
-        let bytes = [10, 0, 0xFE, 0xFF, 0, 0, 0x80, 0x3f, b'O', b'K', 0];
-        let data = fields::structure(&bytes, s, false, false).unwrap();
-        assert_eq!(data[1].at, 2);
-        assert_eq!(data[1].value, "-2");
-        assert_eq!(data[2].value, "1");
-        assert_eq!(data[3].value, "\"OK\"");
-        assert_eq!(
-            fields::structure(&[1, 2, 3], "uint8_t a; uint16_t b;", true, true).unwrap()[1].value,
-            "515"
-        );
-        assert!(fields::structure(&bytes, "char a[9999999999];", true, true).is_err());
-        assert!(fields::structure(&bytes, "uint16_t *p;", true, true).is_err());
-    }
-    #[test]
-    fn proto_bounds() {
-        let data = fields::protobuf(&[8, 150, 1, 18, 2, b'H', b'i', 29, 0, 0, 0x80, 0x3f]).unwrap();
-        assert!(data[0].value.starts_with("150"));
-        assert!(data[1].value.contains("Hi"));
-        assert_eq!(data[2].at, 7);
-        assert!(fields::protobuf(&[8, 255, 255, 255, 255, 255, 255, 255, 255, 255, 2]).is_err());
-        assert!(fields::protobuf(&[18, 255, 255, 255, 255, 255, 255, 255, 255, 255, 1]).is_err());
-        assert!(fields::protobuf(&[0]).is_err());
-    }
-    #[test]
-    fn arbitrary_bytes_never_index_out_of_bounds() {
-        let mut seed = 1u32;
-        for n in 0..512 {
-            let b: Vec<u8> = (0..n)
-                .map(|_| {
-                    seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-                    (seed >> 24) as u8
-                })
-                .collect();
-            for kind in 0..KINDS.len() {
-                let cfg = Decoder {
-                    kind,
-                    ..Default::default()
-                };
-                if let Ok(row) = cfg.decode(&b) {
-                    assert!(row.iter().all(|f| f.at + f.size <= b.len()))
-                }
-            }
-        }
-    }
-}
-
 fn can(d: &[u8]) -> Result<Vec<Field>> {
     if d.is_ascii()
         && d.iter()
@@ -469,4 +381,92 @@ fn can(d: &[u8]) -> Result<Vec<Field>> {
         fields.push(Field::new(8, len, "数据", hex(&d[8..8 + len])))
     }
     Ok(fields)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn register_offsets_inside_ipv4_vlan() {
+        let adu = [0, 42, 0, 0, 0, 7, 1, 3, 4, 0, 250, 0, 130];
+        let mut bytes = vec![0; 58];
+        bytes[12..14].copy_from_slice(&[0x81, 0]);
+        bytes[16..18].copy_from_slice(&[8, 0]);
+        bytes[18] = 0x45;
+        bytes[21] = 53;
+        bytes[27] = 6;
+        bytes[50] = 0x50;
+        bytes.extend(adu);
+        bytes.extend([0, 0, 0]);
+        let codec = Decoder {
+            ethernet: true,
+            ..Default::default()
+        };
+        let fields = codec.decode(&bytes).unwrap();
+        assert_eq!(fields[6].value, "250");
+        assert_eq!(fields[6].at, 67);
+        assert_eq!(modbus(&[adu, adu].concat()).unwrap().len(), 16);
+        bytes[24] = 0x20;
+        assert!(codec.decode(&bytes).is_err());
+        assert!(modbus(&adu[..12]).is_err());
+    }
+    #[test]
+    fn can_formats() {
+        let mut fd = [0; 72];
+        fd[..5].copy_from_slice(&[1, 2, 3, 0x80, 64]);
+        assert_eq!(can(&fd).unwrap()[1].value, "64");
+        assert!(can(b"123#1122").is_ok());
+        assert!(can(b"123##1aabbcc").is_ok());
+        assert!(can(b"t12321122\r").is_ok());
+        assert!(can(b"R123456784").is_ok());
+        assert!(can(b"t123400").is_err());
+        assert!(can(b"FFF#11").is_err());
+    }
+    #[test]
+    fn natural_alignment_packed_and_signed() {
+        let s = "typedef struct { uint8_t id; int16_t temp; float value; char name[3]; } Sensor;";
+        let bytes = [10, 0, 0xFE, 0xFF, 0, 0, 0x80, 0x3f, b'O', b'K', 0];
+        let data = fields::structure(&bytes, s, false, false).unwrap();
+        assert_eq!(data[1].at, 2);
+        assert_eq!(data[1].value, "-2");
+        assert_eq!(data[2].value, "1");
+        assert_eq!(data[3].value, "\"OK\"");
+        assert_eq!(
+            fields::structure(&[1, 2, 3], "uint8_t a; uint16_t b;", true, true).unwrap()[1].value,
+            "515"
+        );
+        assert!(fields::structure(&bytes, "char a[9999999999];", true, true).is_err());
+        assert!(fields::structure(&bytes, "uint16_t *p;", true, true).is_err());
+    }
+    #[test]
+    fn proto_bounds() {
+        let data = fields::protobuf(&[8, 150, 1, 18, 2, b'H', b'i', 29, 0, 0, 0x80, 0x3f]).unwrap();
+        assert!(data[0].value.starts_with("150"));
+        assert!(data[1].value.contains("Hi"));
+        assert_eq!(data[2].at, 7);
+        assert!(fields::protobuf(&[8, 255, 255, 255, 255, 255, 255, 255, 255, 255, 2]).is_err());
+        assert!(fields::protobuf(&[18, 255, 255, 255, 255, 255, 255, 255, 255, 255, 1]).is_err());
+        assert!(fields::protobuf(&[0]).is_err());
+    }
+    #[test]
+    fn arbitrary_bytes_never_index_out_of_bounds() {
+        let mut seed = 1u32;
+        for n in 0..512 {
+            let b: Vec<u8> = (0..n)
+                .map(|_| {
+                    seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                    (seed >> 24) as u8
+                })
+                .collect();
+            for kind in 0..KINDS.len() {
+                let cfg = Decoder {
+                    kind,
+                    ..Default::default()
+                };
+                if let Ok(row) = cfg.decode(&b) {
+                    assert!(row.iter().all(|f| f.at + f.size <= b.len()))
+                }
+            }
+        }
+    }
 }

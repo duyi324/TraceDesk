@@ -263,12 +263,12 @@ fn associate(rows: &mut [Node], mode: usize, channels: &[(String, String)]) {
     for (index, (_, key)) in channels.iter().enumerate() {
         let virtual_tap = channels[index].0.starts_with("TracePairTap");
         let mut candidates = rows.iter().enumerate().filter(|(_, n)| {
-            n.tap() == mode && virtual_tap == !n.peer.is_empty() && matches(n, key)
+            n.tap() == mode && virtual_tap != n.peer.is_empty() && matches(n, key)
         });
-        if let Some((i, _)) = candidates.next() {
-            if candidates.next().is_none() {
-                links[i].push(index)
-            }
+        if let Some((i, _)) = candidates.next()
+            && candidates.next().is_none()
+        {
+            links[i].push(index)
         }
     }
     for (i, n) in rows.iter_mut().enumerate().filter(|(_, n)| n.tap() == mode) {

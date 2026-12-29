@@ -5,7 +5,6 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use std::{
     ffi::{CStr, CString, c_void},
-    sync::mpsc::{Receiver, SyncSender, TryRecvError},
     time::{Duration, Instant},
 };
 use windows_sys::Win32::NetworkManagement::IpHelper::*;
@@ -86,11 +85,7 @@ impl Drop for Guard {
         unsafe { (self.1)(self.0) }
     }
 }
-pub fn capture(
-    id: &str,
-    tx: &SyncSender<Result<Packet>>,
-    commands: Receiver<Vec<u8>>,
-) -> Result<()> {
+pub fn capture(id: &str, hub: &crate::capture::Hub) -> Result<()> {
     let nic = adapters()?
         .into_iter()
         .find(|n| n.id == id)
@@ -123,7 +118,8 @@ pub fn capture(
         let _guard = Guard(h, *close);
         ensure!(link(h) == 1, "仅支持以太网帧");
         ensure!(nonblock(h, 1, err.as_mut_ptr()) == 0, "无法设置非阻塞读取");
-        while !matches!(commands.try_recv(), Err(TryRecvError::Disconnected)) {
+        hub.ready();
+        while !hub.stopped() {
             let (mut header, mut data) = (std::ptr::null(), std::ptr::null());
             match next(h, &mut header, &mut data) {
                 0 => std::thread::sleep(Duration::from_millis(15)),
@@ -141,7 +137,7 @@ pub fn capture(
                     ) {
                         p.time = t.with_timezone(&chrono::Local)
                     }
-                    tx.send(Ok(p))?;
+                    hub.publish(p);
                 }
                 _ => anyhow::bail!("网卡捕获中断"),
             }

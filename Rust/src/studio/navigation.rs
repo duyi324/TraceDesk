@@ -36,33 +36,7 @@ fn item(ui: &mut Ui, title: &str) -> bool {
 }
 impl Studio {
     fn open_record(&mut self) {
-        let Some(file) = rfd::FileDialog::new()
-            .add_filter("TraceDesk", &["jsonl"])
-            .pick_file()
-        else {
-            return;
-        };
-        match load(&file) {
-            Ok(data) => {
-                self.next += 1;
-                let mut pane = Pane::new(self.next, Draft::new(demo_source()));
-                if data.is_empty() {
-                    self.notice = "没有可回放的报文".into();
-                    return;
-                }
-                pane.d.modules = (0..views::VISUALS).collect();
-                pane.load_record(
-                    file.file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .into_owned(),
-                    data,
-                );
-                self.panes.push(pane);
-                self.layout.zoom = None;
-            }
-            Err(e) => self.notice = format!("打开失败 {e}"),
-        }
+        self.history.choose(true)
     }
     pub(super) fn navigation(&mut self, ctx: &Context, open: &mut Option<Node>, wave: &mut bool) {
         TopBottomPanel::top("tools")
@@ -122,6 +96,9 @@ impl Studio {
                                 }
                                 if item(ui, "打开记录 / 离线回放…") {
                                     self.open_record()
+                                }
+                                if item(ui, "录制浏览器 / 恢复…") {
+                                    self.history.open = true;
                                 }
                                 ui.separator();
                                 if item(ui, "演示数据") {
@@ -206,6 +183,7 @@ impl Studio {
                             for p in &mut self.panes {
                                 p.stop()
                             }
+                            self.history.pause();
                         }
                         if ui
                             .add(Button::new(RichText::new("虚拟串口").color(MINT)).fill(PANEL))
