@@ -125,13 +125,33 @@ impl Pane {
                 .len()
                 .max(reference.map_or(0, |p| p.data.len()));
             ui.separator();
-            inspector(ui, current, &mut self.offset, &mut self.word);
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.d.decoder.inspect, false, "字节检查");
+                ui.selectable_value(&mut self.d.decoder.inspect, true, "协议解码");
+                if self.d.decoder.inspect {
+                    ui.weak("点击字段定位字节");
+                }
+            });
+            if self.d.decoder.inspect {
+                self.d
+                    .decoder
+                    .inspector(ui, current, &mut self.offset, &mut self.word);
+            } else {
+                inspector(ui, current, &mut self.offset, &mut self.word);
+            }
             ui.separator();
             let h = if reference.is_some() { 49. } else { 23. };
             ui.spacing_mut().item_spacing.y = 0.;
-            ScrollArea::vertical()
+            let mut bytes = ScrollArea::vertical();
+            if let Some(offset) = self.d.decoder.jump.take() {
+                bytes = bytes.vertical_scroll_offset((offset / 16) as f32 * h);
+            }
+            bytes
                 .id_salt((current.id, reference.map(|p| p.id)))
-                .max_height((ctx.screen_rect().height() - 340.).clamp(68., 480.))
+                .max_height(
+                    (ctx.screen_rect().height() - if self.d.decoder.inspect { 490. } else { 375. })
+                        .clamp(68., 480.),
+                )
                 .show_rows(ui, h, len.div_ceil(16), |ui, range| {
                     for row in range {
                         let (rect, _) = ui.allocate_exact_size(vec2(652., h), Sense::hover());

@@ -53,6 +53,13 @@ target/
 *.csv
 *.hex
 *.raw
+*.tdx
+*.tdx.tmp
+*.jsonl.part
+*.txt.part
+*.bin.part
+!Rust/examples/Lab/Commands.csv
+!Rust/examples/Lab/Protocols.jsonl
 
 # IDE and operating system
 .vs/

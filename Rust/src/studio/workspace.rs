@@ -71,10 +71,12 @@ impl Studio {
         let sessions = self
             .panes
             .iter()
-            .filter(|p| p.record.is_none() && !(p.d.n.id == DEMO && p.d.cfg.mode != 3))
+            .filter(|p| {
+                !p.lab.offline && p.record.is_none() && !(p.d.n.id == DEMO && p.d.cfg.mode != 3)
+            })
             .map(|p| {
                 let mut draft = p.d.clone();
-                draft.modules.retain(|&m| m < 12);
+                draft.modules.retain(|&m| m < views::VISUALS);
                 draft.cfg.name.clear();
                 let n = &draft.n;
                 SessionSpec {
@@ -141,8 +143,9 @@ impl Studio {
                     && c.stop < 2
                     && d.dir < 3
                     && d.capture_dir < 3
-                    && d.view < 12
-                    && d.modules.iter().all(|&m| m < 12)
+                    && d.view < views::VISUALS
+                    && d.modules.iter().all(|&m| m < views::VISUALS)
+                    && d.decoder.valid()
                     && !spec.id.is_empty()
                     && (c.mode == 3) == (spec.id == DEMO)
                     && d.protocol.validate().is_ok(),
@@ -274,7 +277,7 @@ mod tests {
         let ctx = Context::default();
         let mut app = Studio::new(&ctx, None);
         let mut p = Pane::new(4, Draft::new(port()));
-        p.d.modules.push(12);
+        p.d.modules.push(views::VISUALS);
         p.d.folder = Some(PathBuf::from("should-not-save"));
         p.d.q = "AB CD".into();
         p.delta = true;
@@ -295,7 +298,11 @@ mod tests {
         app.restore(serde_json::from_str(&json).unwrap()).unwrap();
         let restored = &app.panes[0];
         assert!(!restored.running && !restored.waiting && restored.worker.is_none());
-        assert!(restored.delta && restored.rows.is_empty() && !restored.d.modules.contains(&12));
+        assert!(
+            restored.delta
+                && restored.rows.is_empty()
+                && !restored.d.modules.contains(&views::VISUALS)
+        );
         assert_eq!(restored.d.cfg.name, "TracePairTap11");
         assert_eq!(restored.d.q, "AB CD");
         assert_eq!(app.layout.frames[&restored.id], r(300., 100., 420., 240.));

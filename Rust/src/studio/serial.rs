@@ -558,13 +558,18 @@ impl Parser {
 #[derive(Clone, Default)]
 struct Command {
     value: String,
-    raw: bool,
+    kind: usize,
     end: usize,
     crc: usize,
 }
 impl Command {
     fn bytes(&self) -> Result<Vec<u8>, String> {
-        let mut v = payload(&self.value, self.raw).map_err(|e| e.to_string())?;
+        let mut v = if self.kind == 2 {
+            crate::lab::codec::encode(&self.value)
+        } else {
+            payload(&self.value, self.kind == 1)
+        }
+        .map_err(|e| e.to_string())?;
         match self.crc {
             1 => v.push(v.iter().fold(0u8, |a, b| a.wrapping_add(*b))),
             2 => v.push(v.iter().fold(0u8, |a, b| a ^ b)),
@@ -623,6 +628,9 @@ impl Default for Assistant {
     }
 }
 impl Assistant {
+    pub(super) fn repeating(&self) -> bool {
+        self.repeat.is_some()
+    }
     pub fn halt(&mut self) {
         self.repeat = None;
         self.parser.buf.clear();
@@ -674,22 +682,33 @@ fn save_samples(p: &Protocol, rows: &VecDeque<Sample>) -> anyhow::Result<()> {
     Ok(())
 }
 impl Pane {
-    fn connected(&self) -> bool {
+    pub(super) fn connected(&self) -> bool {
         self.running
-            && self
-                .worker
-                .as_ref()
-                .is_some_and(|w| w.opened.load(Ordering::Acquire))
+            && (self.lab.offline
+                || self
+                    .worker
+                    .as_ref()
+                    .is_some_and(|w| w.opened.load(Ordering::Acquire)))
     }
-    fn send_serial(&mut self, data: Vec<u8>) {
+    pub(super) fn send_serial(&mut self, data: Vec<u8>) {
         if !self.connected() {
             self.error = "串口未连接".into();
             self.assistant.repeat = None;
+            self.lab.halt();
+            return;
+        }
+        if self.lab.offline {
+            self.error.clear();
+            self.push(
+                Packet::new("SIM", false, data),
+                &self.d.q.trim().to_ascii_uppercase(),
+            );
             return;
         }
         if self.worker.as_ref().unwrap().send.try_send(data).is_err() {
             self.error = "发送队列已满或连接断开".into();
-            self.assistant.repeat = None
+            self.assistant.repeat = None;
+            self.lab.halt();
         } else {
             self.error.clear()
         }
@@ -709,13 +728,15 @@ impl Pane {
         }
     }
     fn send_bar(&mut self, ui: &mut Ui) {
-        let online = self.connected();
+        let online = self.connected() && !self.lab.busy();
         let a = &mut self.assistant;
         let mut send = false;
         ui.horizontal_wrapped(|ui| {
             ui.add_enabled_ui(a.repeat.is_none(), |ui| {
-                ui.selectable_value(&mut a.command.raw, false, "文本");
-                ui.selectable_value(&mut a.command.raw, true, "HEX");
+                ui.selectable_value(&mut a.command.kind, 0, "文本");
+                ui.selectable_value(&mut a.command.kind, 1, "HEX");
+                ui.selectable_value(&mut a.command.kind, 2, "混合")
+                    .on_hover_text(r"例  AT[0D 0A]   或   [01 03 00 00 00 01]{crc16}");
                 choice(
                     ui,
                     "suffix",
@@ -802,8 +823,10 @@ impl Pane {
                 TextEdit::singleline(&mut a.command.value)
                     .desired_width((ui.available_width() - 119.).max(80.))
                     .margin(vec2(8., 6.))
-                    .hint_text(if a.command.raw {
+                    .hint_text(if a.command.kind == 1 {
                         "01 03 00 00 00 02"
+                    } else if a.command.kind == 2 {
+                        r"TEMP?\r\n  或  PING[0D 0A]"
                     } else {
                         "输入指令，按 Enter 发送"
                     }),
@@ -826,7 +849,7 @@ impl Pane {
             match a.command.bytes() {
                 Ok(v) => {
                     a.history
-                        .retain(|c| c.value != a.command.value || c.raw != a.command.raw);
+                        .retain(|c| c.value != a.command.value || c.kind != a.command.kind);
                     a.history.push_front(a.command.clone());
                     a.history.truncate(50);
                     self.send_serial(v)
@@ -932,20 +955,35 @@ impl Pane {
                     self.start(tree)
                 }
             }
-            let c = &self.d.cfg;
-            ui.label(
-                RichText::new(format!(
-                    "{}  ·  {}{}{}",
-                    c.baud,
-                    c.bits + 5,
-                    ["N", "O", "E"][c.parity],
-                    1 + c.stop
-                ))
-                .monospace()
-                .color(TEXT),
-            );
-            if ui.button("串口参数").clicked() {
-                self.assistant.connection = Some(c.clone());
+            if self.lab.offline {
+                ui.colored_label(TEAL, "内存回环");
+            } else {
+                let c = &self.d.cfg;
+                ui.label(
+                    RichText::new(format!(
+                        "{}  ·  {}{}{}",
+                        c.baud,
+                        c.bits + 5,
+                        ["N", "O", "E"][c.parity],
+                        1 + c.stop
+                    ))
+                    .monospace()
+                    .color(TEXT),
+                );
+                if ui.button("串口参数").clicked() {
+                    self.assistant.connection = Some(c.clone());
+                }
+            }
+            if !self.assistant.preview
+                && ui
+                    .button(if self.lab.busy() {
+                        "自动任务中…"
+                    } else {
+                        "模拟 / 测试"
+                    })
+                    .clicked()
+            {
+                self.lab.open = true;
             }
             if ui.button("协议设置").clicked() {
                 self.begin_protocol();
@@ -1287,7 +1325,7 @@ mod tests {
     fn transmit_and_stop() {
         let mut cmd = Command {
             value: "01 03 00 00 00 0A".into(),
-            raw: true,
+            kind: 1,
             crc: 3,
             end: 0,
         };

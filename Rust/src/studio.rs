@@ -3,7 +3,9 @@ mod views;
 use views::{Recorder, StreamView, VIEWS};
 mod analysis;
 pub(crate) mod compare;
+mod decoder;
 mod diagnostics;
+mod laboratory;
 mod layout;
 mod navigation;
 mod playback;
@@ -540,6 +542,8 @@ impl Tree {
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Draft {
     #[serde(default)]
+    decoder: decoder::Decoder,
+    #[serde(default)]
     rule: analysis::Rule,
     protocol: serial::Protocol,
     modules: Vec<usize>,
@@ -567,6 +571,7 @@ impl Draft {
             2
         };
         let mut d = Self {
+            decoder: Default::default(),
             rule: Default::default(),
             protocol: serial::Protocol::raw(),
             modules: vec![0, 1, 2, 3],
@@ -777,6 +782,7 @@ impl Draft {
     }
 }
 struct Pane {
+    lab: laboratory::Lab,
     trigger: playback::Trigger,
     replay: playback::Replay,
     generation: u64,
@@ -814,6 +820,7 @@ struct Pane {
 impl Pane {
     fn new(id: u64, d: Draft) -> Self {
         Self {
+            lab: Default::default(),
             id,
             frames: Default::default(),
             parsed: d.rule.parse().unwrap_or_default(),
@@ -851,6 +858,10 @@ impl Pane {
     }
     fn start(&mut self, tree: &Tree) {
         self.waiting = false;
+        if self.lab.offline {
+            self.start_simulator();
+            return;
+        }
         if !self.refresh_target(tree) || !self.d.valid(tree) {
             self.error = "设备已断开或监控通道已变化，请重新配置".into();
             return;
@@ -880,6 +891,7 @@ impl Pane {
         self.running = false;
         self.frames.break_stream();
         self.assistant.halt();
+        self.lab.halt();
         self.worker = None;
         if let Some(mut rec) = self.recorder.take() {
             if let Err(e) = rec.finish() {
@@ -892,7 +904,7 @@ impl Pane {
             self.start(tree);
             return;
         }
-        if !self.running || self.d.cfg.mode == 3 {
+        if !self.running || self.d.cfg.mode == 3 || self.lab.offline {
             return;
         }
         if !self.d.valid(tree) || !tree.live(&self.d.n.id).is_some_and(|n| self.same_device(n)) {
@@ -924,6 +936,9 @@ impl Pane {
         }
         self.total += 1;
         p.id = self.total;
+        if self.d.cfg.mode == 0 && self.running {
+            self.lab.observe(&p);
+        }
         if self.d.cfg.mode == 0 && p.rx {
             self.assistant.parse(&self.d.protocol, &p)
         }
@@ -953,9 +968,6 @@ impl Pane {
             return;
         }
         let q = self.d.q.trim().to_ascii_uppercase();
-        if self.d.cfg.mode == 0 {
-            self.periodic()
-        }
         let begin = Instant::now();
         for _ in 0..512 {
             let Some(w) = &self.worker else { break };
@@ -981,6 +993,10 @@ impl Pane {
             if begin.elapsed().as_millis() >= 3 {
                 break;
             }
+        }
+        if self.d.cfg.mode == 0 && self.running {
+            self.periodic();
+            self.poll_lab(&q);
         }
     }
     fn graph(&self, ui: &mut Ui) {
@@ -1117,7 +1133,7 @@ impl Pane {
                 .selected_text(VIEWS[self.d.view])
                 .show_ui(ui, |ui| {
                     for &v in &self.d.modules {
-                        if v < 12 {
+                        if v < views::VISUALS {
                             ui.selectable_value(&mut self.d.view, v, VIEWS[v]);
                         }
                     }
@@ -1149,7 +1165,7 @@ impl Pane {
                 )
                 .changed();
             ui.checkbox(&mut self.follow, "跟随");
-            if matches!(self.d.view, 0..=2 | 4 | 5 | 10 | 11) {
+            if matches!(self.d.view, 0..=2 | 4 | 5 | 10..=12) {
                 ui.checkbox(&mut self.delta, "Δt")
                     .on_hover_text("与上一条可见报文的时间差（毫秒）");
             }
@@ -1238,6 +1254,9 @@ impl Pane {
         if self.d.view == 10 {
             ui.add(TextEdit::singleline(&mut self.d.template).desired_width(f32::INFINITY));
         }
+        if self.d.view == 12 {
+            self.d.decoder.controls(ui, false);
+        }
         if self.d.view == 3 {
             ScrollArea::vertical()
                 .auto_shrink([false, false])
@@ -1298,12 +1317,16 @@ impl Pane {
             .show_rows(ui, 24., shown.len(), |ui, range| {
                 for i in range {
                     let p = &rows[(shown[i] - base) as usize];
-                    let body = views::render(
-                        self.d.view,
-                        p,
-                        i.checked_sub(1).map(|k| &rows[(shown[k] - base) as usize]),
-                        &self.d.template,
-                    );
+                    let body = if self.d.view == 12 {
+                        self.d.decoder.summary(&p.data)
+                    } else {
+                        views::render(
+                            self.d.view,
+                            p,
+                            i.checked_sub(1).map(|k| &rows[(shown[k] - base) as usize]),
+                            &self.d.template,
+                        )
+                    };
                     let body = if self.delta {
                         let dt = i
                             .checked_sub(1)
@@ -1340,6 +1363,7 @@ impl Pane {
                     );
                     mono(ui, x + 128., y, body, 13., TEXT);
                     if res.double_clicked() {
+                        self.d.decoder.inspect = self.d.view == 12;
                         self.inspect = Some(p.clone())
                     }
                     res.on_hover_text("双击查看全部字节");
@@ -1509,6 +1533,11 @@ impl Studio {
             if args("--diagnostics") {
                 app.show_diagnostics();
             }
+            if args("--lab") {
+                app.panes.clear();
+                app.open_lab();
+                app.panes[0].lab.preview(args);
+            }
             if args("--workspace") {
                 app.workspace.open = true;
             }
@@ -1534,9 +1563,20 @@ impl Studio {
             if args("--config") {
                 let mut d = Draft::new(demo_source());
                 if args("--all") {
-                    d.modules = (0..12).collect()
+                    d.modules = (0..views::VISUALS).collect()
                 }
                 app.draft = Some(d)
+            }
+            if args("--decoder") && !app.panes.is_empty() {
+                let p = &mut app.panes[0];
+                p.d.decoder.inspect = true;
+                let mut data = Packet::new(
+                    "Demo",
+                    true,
+                    vec![0, 1, 0, 0, 0, 7, 1, 3, 4, 0, 250, 0, 130],
+                );
+                data.id = 1;
+                p.inspect = Some(data);
             }
         }
         app
@@ -1566,9 +1606,13 @@ impl Studio {
                 pane.tick(now);
                 ctx.request_repaint_after(Duration::from_millis(16));
             }
-            if pane.worker.is_some() {
+            if pane.worker.is_some() || (pane.lab.offline && pane.running) {
                 pane.poll();
-                ctx.request_repaint_after(Duration::from_millis(36))
+                ctx.request_repaint_after(Duration::from_millis(if pane.lab.busy() {
+                    5
+                } else {
+                    36
+                }))
             }
         }
         self.desk.layout_dialog(ctx);
@@ -1745,6 +1789,8 @@ impl Studio {
         self.panes.retain_mut(|p| {
             let kind = if p.record.is_some() {
                 "记录"
+            } else if p.lab.offline {
+                "虚拟设备"
             } else {
                 match p.d.cfg.mode {
                     0 => "串口调试助手",
@@ -1771,7 +1817,8 @@ impl Studio {
                 .layout
                 .pane(ctx, area, p, &self.tree, title, &self.desk.layout);
             if p.d.cfg.mode == 0 {
-                p.serial_dialog(ctx)
+                p.serial_dialog(ctx);
+                p.lab_window(ctx);
             }
             p.trigger_dialog(ctx);
             p.analysis_dialog(ctx);

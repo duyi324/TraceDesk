@@ -1,0 +1,5 @@
+{"Id": 1, "Time": "2026-12-29T08:00:01+08:00", "Source": "Modbus TCP", "Incoming": true, "Length": 13, "Data": "AAEAAAAHAQMEAPoAgg=="}
+{"Id": 2, "Time": "2026-12-29T08:00:02+08:00", "Source": "SLCAN", "Incoming": true, "Length": 14, "Data": "dDEyMzRBQUJCQ0NERA0="}
+{"Id": 3, "Time": "2026-12-29T08:00:03+08:00", "Source": "SocketCAN", "Incoming": true, "Length": 16, "Data": "IwEAAAQAAACqu8zdAAAAAA=="}
+{"Id": 4, "Time": "2026-12-29T08:00:04+08:00", "Source": "Protobuf", "Incoming": true, "Length": 12, "Data": "CJYBEgJIaR0AAIA/"}
+{"Id": 5, "Time": "2026-12-29T08:00:05+08:00", "Source": "Sensor (packed)", "Incoming": true, "Length": 15, "Data": "Bdb/AACgP1REMjAyNgAA"}

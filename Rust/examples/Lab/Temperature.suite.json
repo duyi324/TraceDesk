@@ -1,0 +1,57 @@
+{
+  "rules": [
+    {
+      "name": "温度传感器",
+      "request": "TEMP?\\r\\n",
+      "response": "TEMP={temp}\\r\\n",
+      "delay_ms": 30
+    },
+    {
+      "name": "回显",
+      "request": "PING\\r\\n",
+      "response": "PONG\\r\\n",
+      "delay_ms": 10
+    },
+    {
+      "name": "Modbus 温度寄存器",
+      "request": "[01 03 00 00 00 01 84 0A]",
+      "response": "[01 03 02 00 FA]{crc16}",
+      "delay_ms": 25
+    }
+  ],
+  "steps": [
+    {
+      "group": "常用",
+      "name": "读取温度",
+      "send": "TEMP?\\r\\n",
+      "expect": "TEMP=[?? ?? 2E ??]\\r\\n",
+      "timeout_ms": 500,
+      "retries": 1,
+      "wait_ms": 100,
+      "range": [
+        22,
+        28
+      ]
+    },
+    {
+      "group": "常用",
+      "name": "连通性",
+      "send": "PING\\r\\n",
+      "expect": "PONG\\r\\n",
+      "timeout_ms": 500,
+      "retries": 1,
+      "wait_ms": 100
+    },
+    {
+      "group": "Modbus RTU",
+      "name": "读取寄存器",
+      "send": "[01 03 00 00 00 01]{crc16}",
+      "expect": "[01 03 02 00 FA 38 07]",
+      "timeout_ms": 500,
+      "retries": 1,
+      "wait_ms": 100
+    }
+  ],
+  "rounds": 2,
+  "stop_on_failure": true
+}

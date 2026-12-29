@@ -16,6 +16,16 @@ use windows_sys::Win32::{Foundation::INVALID_HANDLE_VALUE, Storage::FileSystem::
 
 pub const MODES: [&str; 4] = ["串口直连", "串口监控", "USB 监控", "演示数据"];
 pub const MAX: usize = 10000;
+pub fn checksum(data: &[u8], poly: u16) -> u16 {
+    let mut value = 0xffff;
+    for b in data {
+        value ^= *b as u16;
+        for _ in 0..8 {
+            value = (value >> 1) ^ if value & 1 == 1 { poly } else { 0 }
+        }
+    }
+    value
+}
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Config {
     pub mode: usize,

@@ -16,6 +16,8 @@ winreg = "0.55"
 anyhow = "1"
 windows-sys = {version="0.59",features=["Win32_Storage_FileSystem","Win32_Foundation","Win32_System_IO","Win32_Security","Win32_NetworkManagement_IpHelper","Win32_NetworkManagement_Ndis","Win32_Networking_WinSock"]}
 image = {version="0.25",default-features=false,features=["png"]}
+calamine = "=0.41.0"
+csv = "=1.4.0"
 
 [profile.release]
 opt-level = 2

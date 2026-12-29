@@ -14,7 +14,7 @@ Windows x64 上的多设备通信监控与串口调试工具。适用于嵌入�
 |---|---|
 | 工作区 | 打开 JSONL 记录、演示数据，或用 JSON 保存和恢复设备、协议、过滤条件及会话布局 |
 | 设备 | 刷新设备、查看驱动诊断、管理虚拟串口 |
-| 串口调试 | 选择独占端口或打开波形演示 |
+| 串口调试 | 选择独占端口、打开虚拟设备与自动化测试或波形演示 |
 | 视图与布局 | 调整原始数据样式、平铺、上下或左右排列、自由调整子窗口 |
 | 左侧与底部状态栏 | 隐藏或展开设备浏览器与设备详情，查看运行状态 |
 
@@ -31,6 +31,27 @@ Windows x64 上的多设备通信监控与串口调试工具。适用于嵌入�
 | 设备 → 驱动诊断 | 按注册状态与实际通道分组，搜索 COM、VID、PID 或名称，展开设备查看实例、驱动栈和建议 |
 
 触发规则检查原始记录。单次快照包含命中记录及其前面最多 99 条记录。定位到历史位置不会重复执行触发动作。时间轴按记录时间合并，依赖各采集源的时钟一致性。详细行为和限制见 [使用说明](docs/Guide.txt)。
+
+### 第四阶段 · 设备模拟、自动化与协议
+
+1. 在“串口调试 → 虚拟设备 / 自动化测试”中运行内置的温度、连通性和 Modbus RTU 用例。内存模式无需硬件与驱动。使用[示例方案](Rust/examples/Lab/Temperature.suite.json)可运行两轮共 6 步，执行报告可导出 JSON、CSV 或 HTML。
+2. 在已连接的串口调试助手中点“模拟 / 测试”。使用一对虚拟串口时，在一端的“设备应答”中开启自动应答，再到另一端执行测试。发送会写入选中的真实端口，连接前确认对端能安全接收这些指令。不要在两端同时开启回显。
+3. 在“指令与测试”中添加指令、分组，或导入 [Excel](Rust/examples/Lab/Commands.xlsx) 和 [CSV](Rust/examples/Lab/Commands.csv)。测试可设置超时、重试、轮数和数值范围。文件发送按写入确认更新进度。关闭实验室窗口后任务继续，点“停止任务”或断开连接会取消。
+4. 打开[协议示例](Rust/examples/Lab/Protocols.jsonl)，双击记录并选“协议解码”，依次试用 Modbus TCP、CAN、CAN、Protobuf 和 [C 结构体](Rust/examples/Lab/Sensor.h)。实时监控可在会话配置中加入“协议解码”视图，结合分帧使用。
+
+在安装目录下用 PowerShell 运行离线方案。参数路径带空格时请在参数字符串内为路径加双引号。命令行仅使用内存模拟器，采用虚拟时钟，不连接端口。报告文件必须是新文件，支持 .json、.html 和 .csv。退出码 0 表示全部通过，1 表示断言失败或超时，2 表示参数、输入或输出错误。
+
+~~~powershell
+$process = Start-Process -FilePath .\TraceDesk.exe -ArgumentList '--run-suite .\Temperature.suite.json .\report.html' -Wait -PassThru
+$process.ExitCode
+~~~
+
+协议范围与参考资料
+
+- [Modbus TCP](https://www.modbus.org/file/secure/messagingimplementationguide.pdf) 支持 MBAP 与常用读写功能、异常码、同一记录内连续的 ADU。可选从完整以太网帧中提取未分片的 TCP 负载。跨段重组和带扩展首部的 IPv6 暂不支持。
+- CAN 解析已有记录中的小端 [SocketCAN](https://docs.kernel.org/networking/can.html) 结构、SLCAN 文本及 ID#数据、ID##标志数据。连接 CAN 总线仍需适配器。
+- [Protobuf](https://protobuf.dev/programming-guides/encoding/) 按字段编号和线格式解读 varint、fixed32、fixed64、LEN，展示可能的数值或文本，不依赖 .proto。没有模式时无法确定业务字段名、嵌套层次或类型。旧式 group 字段会提示不支持。
+- C 声明按单层 struct 解析，支持 int8_t 至 uint64_t 的固定宽度整数、float、double、char、定长数组、大小端和紧凑或自然对齐。不会执行 C 代码。指针、位域及嵌套结构不在支持范围。
 
 ### 报文分析示例
 

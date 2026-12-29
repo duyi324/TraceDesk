@@ -50,7 +50,7 @@ impl Studio {
                     self.notice = "没有可回放的报文".into();
                     return;
                 }
-                pane.d.modules = (0..12).collect();
+                pane.d.modules = (0..views::VISUALS).collect();
                 pane.load_record(
                     file.file_name()
                         .unwrap_or_default()
@@ -140,6 +140,10 @@ impl Studio {
                                 }
                             });
                             menu(ui, "串口调试", 0, |ui| {
+                                if item(ui, "虚拟设备 / 自动化测试…") {
+                                    self.open_lab()
+                                }
+                                ui.separator();
                                 ui.weak("选择串口 · 独占连接");
                                 ScrollArea::vertical().max_height(320.).show(ui, |ui| {
                                     for node in

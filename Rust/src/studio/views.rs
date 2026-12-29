@@ -2,7 +2,8 @@ use super::*;
 use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Write};
 
-pub(super) const VIEWS: [&str; 15] = [
+pub(super) const VISUALS: usize = 13;
+pub(super) const VIEWS: [&str; 16] = [
     "原始数据 · Raw Data",
     "数据 · Data",
     "报文 · Packet",
@@ -15,11 +16,12 @@ pub(super) const VIEWS: [&str; 15] = [
     "行 · Line",
     "自定义 · Custom",
     "MODBUS RTU",
+    "协议解码 · Decoder",
     "录制 · JSONL",
     "文本导出 · TXT",
     "原始导出 · BIN",
 ];
-const DESC: [&str; 15] = [
+const DESC: [&str; 16] = [
     "收发时间、十六进制和 ASCII 对照，双击看完整数据。",
     "按 UTF-8 读取每条数据，转义换行。",
     "按采集记录显示来源、长度与前 12 字节。",
@@ -32,6 +34,7 @@ const DESC: [&str; 15] = [
     "按方向跨记录拼接，以 LF 分行，保留未结束行。",
     "用 {id} {time} {dir} {source} {len} {hex} {text} 排版。",
     "每条记录按一个 RTU 帧解析地址、功能码、数据及 CRC。",
+    "Modbus TCP、CAN、Protobuf 和 C 结构体，可双击定位每个字段的原始字节。",
     "将通过采集筛选的报文持续保存为可重新打开的 JSONL。",
     "持续写入时间、方向、HEX 与 ASCII。",
     "按采集顺序直接追加原始字节，不含时间和分隔符。",
@@ -43,7 +46,7 @@ impl Draft {
             ui.label(RichText::new("处理模块").strong().color(TEXT));
             ui.weak("单击添加或移除，首个视图默认打开");
             if ui.small_button("全部视图").clicked() {
-                for i in 0..12 {
+                for i in 0..VISUALS {
                     if !self.modules.contains(&i) {
                         self.modules.push(i)
                     }
@@ -60,7 +63,9 @@ impl Draft {
                 let list: Vec<_> = if picked {
                     self.modules.clone()
                 } else {
-                    (0..15).filter(|i| !self.modules.contains(i)).collect()
+                    (0..VIEWS.len())
+                        .filter(|i| !self.modules.contains(i))
+                        .collect()
                 };
                 Frame::new()
                     .inner_margin(8)
@@ -97,11 +102,13 @@ impl Draft {
                                                     - if picked { 35. } else { 10. },
                                                 25.,
                                             ],
-                                            Button::new(RichText::new(label).color(if i >= 12 {
-                                                TEAL
-                                            } else {
-                                                TEXT
-                                            }))
+                                            Button::new(
+                                                RichText::new(label).color(if i >= VISUALS {
+                                                    TEAL
+                                                } else {
+                                                    TEXT
+                                                }),
+                                            )
                                             .fill(WHITE)
                                             .stroke(Stroke::NONE),
                                         );
@@ -145,7 +152,7 @@ impl Draft {
                 ui.add(TextEdit::singleline(&mut self.template).desired_width(560.));
             });
         }
-        if self.modules.iter().any(|i| *i >= 12) {
+        if self.modules.iter().any(|i| *i >= VISUALS) {
             ui.horizontal(|ui| {
                 if ui.button("输出文件夹").clicked() {
                     if let Some(path) = rfd::FileDialog::new().pick_folder() {
@@ -174,12 +181,17 @@ impl Draft {
                     .desired_width(325.),
             );
         });
-        self.view = self.modules.iter().copied().find(|v| *v < 12).unwrap_or(0);
+        self.view = self
+            .modules
+            .iter()
+            .copied()
+            .find(|v| *v < VISUALS)
+            .unwrap_or(0);
     }
     pub(super) fn ready(&self) -> bool {
         self.cfg.mode == 5
-            || (self.modules.iter().any(|v| *v < 12)
-                && (!self.modules.iter().any(|v| *v >= 12) || self.folder.is_some()))
+            || (self.modules.iter().any(|v| *v < VISUALS)
+                && (!self.modules.iter().any(|v| *v >= VISUALS) || self.folder.is_some()))
     }
 }
 pub(super) struct Recorder {
@@ -188,7 +200,7 @@ pub(super) struct Recorder {
 }
 impl Recorder {
     pub fn create(d: &Draft, id: u64) -> anyhow::Result<Option<Self>> {
-        if d.cfg.mode == 5 || !d.modules.iter().any(|i| *i >= 12) {
+        if d.cfg.mode == 5 || !d.modules.iter().any(|i| *i >= VISUALS) {
             return Ok(None);
         }
         let path = d
@@ -201,8 +213,8 @@ impl Recorder {
             id
         );
         let mut files = Vec::<(usize, BufWriter<File>)>::new();
-        for &k in d.modules.iter().filter(|v| **v >= 12) {
-            let ext = ["jsonl", "txt", "bin"][k - 12];
+        for &k in d.modules.iter().filter(|v| **v >= VISUALS) {
+            let ext = ["jsonl", "txt", "bin"][k - VISUALS];
             let file = OpenOptions::new()
                 .write(true)
                 .create_new(true)
@@ -218,8 +230,8 @@ impl Recorder {
                 match rx.recv_timeout(Duration::from_millis(500)) {
                     Ok(p) => {
                         for (k, file) in &mut files {
-                            match k {
-                                12 => {
+                            match *k {
+                                VISUALS => {
                                     if count >= MAX || bytes + p.data.len() > 32 * 1024 * 1024 {
                                         file.flush()?;
                                         part += 1;
@@ -235,7 +247,7 @@ impl Recorder {
                                     bytes += p.data.len();
                                     crate::capture::write_json(file, &p)?;
                                 }
-                                13 => writeln!(
+                                14 => writeln!(
                                     file,
                                     "{}  {}  {}  {}",
                                     p.time.to_rfc3339(),
@@ -289,16 +301,7 @@ impl Drop for Recorder {
 fn dir(p: &Packet) -> &'static str {
     if p.rx { "RX" } else { "TX" }
 }
-pub(super) fn checksum(data: &[u8], poly: u16) -> u16 {
-    let mut value = 0xffff;
-    for b in data {
-        value ^= *b as u16;
-        for _ in 0..8 {
-            value = (value >> 1) ^ if value & 1 == 1 { poly } else { 0 }
-        }
-    }
-    value
-}
+pub(super) use crate::capture::checksum;
 pub(super) fn modbus(d: &[u8]) -> String {
     if !(4..=256).contains(&d.len()) {
         return format!("RTU 长度无效 · {} B", d.len());
@@ -640,7 +643,7 @@ mod tests {
         std::fs::create_dir(&path).unwrap();
         let mut d = Draft::new(demo_source());
         d.folder = Some(path.clone());
-        d.modules = vec![0, 12, 13, 14];
+        d.modules = vec![0, 13, 14, 15];
         let mut w = Recorder::create(&d, 1).unwrap().unwrap();
         assert!(w.send(&packet(1, false, b"hello")));
         w.finish().unwrap();

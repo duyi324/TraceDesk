@@ -2,6 +2,7 @@
 mod capture;
 mod dialogs;
 mod inventory;
+mod lab;
 mod net;
 mod pairs;
 mod studio;
@@ -19,6 +20,9 @@ fn app_icon() -> IconData {
 }
 fn main() -> eframe::Result {
     let args: Vec<_> = std::env::args_os().collect();
+    if args.get(1).is_some_and(|x| x == "--run-suite") {
+        std::process::exit(lab::run_cli(&args[2..]));
+    }
     let preview = if args.get(1).is_some_and(|x| x == "--preview") {
         args.get(2).map(std::path::PathBuf::from)
     } else {

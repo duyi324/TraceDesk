@@ -1,0 +1,15 @@
+{
+  "rules": [],
+  "steps": [
+    {
+      "name": "无应答超时重试",
+      "send": "PING\\r\\n",
+      "expect": "PONG\\r\\n",
+      "timeout_ms": 500,
+      "retries": 2,
+      "wait_ms": 100
+    }
+  ],
+  "rounds": 1,
+  "stop_on_failure": true
+}
